@@ -5,6 +5,70 @@ import json
 import os
 import re
 
+# ── DATA DE HOJE EM TODAS AS RESPOSTAS DA IA ─────────────────────────────────
+# Todos os agentes recebem a data de hoje (horário de Brasília) e a regra de não
+# apresentar informação antiga como atual. Funciona tanto para quem usa o cliente
+# Groq quanto para quem chama a API direto com requests.
+from zoneinfo import ZoneInfo as _SA_ZoneInfo
+
+
+def _sa_aviso_data():
+    _h = datetime.now(_SA_ZoneInfo("America/Sao_Paulo"))
+    _meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto",
+              "setembro", "outubro", "novembro", "dezembro"]
+    return (f"DATA DE HOJE: {_h.strftime('%d/%m/%Y')} ({_h.day} de {_meses[_h.month - 1]} de {_h.year}), "
+            f"{_h.strftime('%H:%M')} no horário de Brasília. Use esta data para tudo que dependa de tempo "
+            "(idade, prazos, 'hoje', 'este ano', contagens de dias). "
+            "Seu conhecimento tem uma data de corte e pode estar desatualizado. Ao citar informações que mudam com o "
+            "tempo — preços, cotações, juros, taxas, salários, impostos, leis e normas, editais e regras de concursos, "
+            "valores de planos e serviços, versões de aplicativos, horários, resultados, notícias e quem ocupa cargos — "
+            "deixe claro que é o que você sabe até a sua data de corte e recomende conferir na fonte oficial. "
+            "Nunca apresente informação antiga como se fosse de hoje. Se não tiver certeza se algo mudou, diga isso.")
+
+
+def _sa_com_data(mensagens):
+    try:
+        msgs = list(mensagens or [])
+        if any(isinstance(m, dict) and str(m.get("content", "")).startswith("DATA DE HOJE:") for m in msgs):
+            return msgs
+        pos = 1 if msgs and isinstance(msgs[0], dict) and msgs[0].get("role") == "system" else 0
+        return msgs[:pos] + [{"role": "system", "content": _sa_aviso_data()}] + msgs[pos:]
+    except Exception:
+        return mensagens
+
+
+try:
+    from groq.resources.chat.completions import Completions as _SA_Completions
+    if not getattr(_SA_Completions.create, "_sa_data", False):
+        _sa_create_orig = _SA_Completions.create
+
+        def _sa_create(self, *args, **kwargs):
+            if "messages" in kwargs:
+                kwargs["messages"] = _sa_com_data(kwargs["messages"])
+            return _sa_create_orig(self, *args, **kwargs)
+        _sa_create._sa_data = True
+        _SA_Completions.create = _sa_create
+except Exception:
+    pass
+
+try:
+    import requests as _sa_requests
+    if not getattr(_sa_requests.post, "_sa_data", False):
+        _sa_post_orig = _sa_requests.post
+
+        def _sa_post(url, *args, **kwargs):
+            try:
+                corpo = kwargs.get("json")
+                if "/chat/completions" in str(url) and isinstance(corpo, dict) and "messages" in corpo:
+                    kwargs["json"] = dict(corpo, messages=_sa_com_data(corpo["messages"]))
+            except Exception:
+                pass
+            return _sa_post_orig(url, *args, **kwargs)
+        _sa_post._sa_data = True
+        _sa_requests.post = _sa_post
+except Exception:
+    pass
+
 # ── CONFIGURAÇÃO DA PÁGINA ─────────────────────────────────────────────────
 st.set_page_config(
     page_title="Super Agente IA",
