@@ -345,6 +345,23 @@ st.markdown("""
   <a class="ma-btn" href="https://www.meusagentesia.com.br/ma_membro.html" target="_blank" rel="noopener">📢 Compartilhe e ganhe R$ 10 a cada novo membro</a>
 </div>
 """, unsafe_allow_html=True)
+st.markdown("""<style>
+.sa-espaco-sair {height:72px;}
+/* blocos que só carregam estilo (CSS) não ocupam espaço: antes cada um deixava um vão de 16px */
+[data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style):not(:has([data-testid="stMarkdownContainer"] > :not(style))) {display:none !important;}
+[data-testid="stHeaderActionElements"], .hub-header h1 a {display:none !important;}
+@media (max-width: 640px) {
+  hr.divider {margin: 8px 0 !important;}
+  /* menos espaço vazio no topo da tela no celular */
+  [data-testid="stMainBlockContainer"], .block-container, [data-testid="block-container"] {padding-top: 0.75rem !important;}
+  [data-testid="stHeader"] {height: 0 !important; min-height: 0 !important;}
+  .sa-espaco-sair {height: 0 !important; display: none !important;}
+  .hub-header {padding: 18px 14px !important; margin-bottom: 4px !important;}
+  .hub-header > div:first-child {font-size: 2.2em !important; margin-bottom: 2px !important;}
+  .ma-divulga {margin: 0 auto 8px auto !important;}
+  [data-testid="stHorizontalBlock"] {gap: 0.5rem !important;}
+}
+</style>""", unsafe_allow_html=True)
 
 
 
@@ -24078,7 +24095,7 @@ elif st.session_state.sa_etapa == "Hub":
         </div>
         """, unsafe_allow_html=True)
     with col_s:
-        st.markdown("<br><br><br>", unsafe_allow_html=True)
+        st.markdown('<div class="sa-espaco-sair"></div>', unsafe_allow_html=True)
         if st.button("🚪 Sair", key="sa_btn_sair"):
             for _k in list(st.session_state.keys()):
                 del st.session_state[_k]
