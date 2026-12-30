@@ -311,6 +311,19 @@ input, textarea, select,
     border-radius: 20px; padding: 36px 32px; margin-bottom: 32px; text-align: center;
     border: 1px solid #818CF8;
 }
+/* Recreio em destaque: cartão, símbolo e botão em verde */
+.hub-card.hub-destaque { border: 2px solid #22C55E !important; background: linear-gradient(135deg, #F0FDF4, #DCFCE7) !important;
+    box-shadow: 0 6px 20px rgba(34,197,94,.25); padding: 23px 15px !important; }
+.hub-card.hub-destaque .hub-emoji { width: 60px; height: 60px; margin: -6px auto 6px auto; border-radius: 50%;
+    display: flex !important; align-items: center; justify-content: center; font-size: 1.9em;
+    background: conic-gradient(from 200deg, #22C55E, #FACC15, #F97316, #EC4899, #8B5CF6, #3B82F6, #22C55E);
+    box-shadow: 0 0 0 4px #FFFFFF, 0 6px 18px rgba(236,72,153,.35); }
+.hub-card.hub-destaque .hub-nome { color: #15803D !important; font-size: 1.1em; }
+.hub-card.hub-destaque .hub-cat { color: #166534 !important; }
+.st-key-sa_hub_recreio button { background: linear-gradient(135deg, #22C55E, #15803D) !important; border: none !important;
+    box-shadow: 0 4px 14px rgba(34,197,94,.45) !important; }
+.st-key-sa_hub_recreio button:hover { background: linear-gradient(135deg, #16A34A, #166534) !important; }
+.st-key-sa_hub_recreio button, .st-key-sa_hub_recreio button * { color: #FFFFFF !important; font-weight: 700 !important; }
 .hub-card {
     background: linear-gradient(135deg, #FFFFFF, #F8F9FA);
     border: 1px solid #DEE2E6; border-radius: 16px; padding: 24px 16px;
@@ -24091,7 +24104,7 @@ elif st.session_state.sa_etapa == "Hub":
         for col, agente in zip(colunas, linha):
             with col:
                 st.markdown(f"""
-                <div class="hub-card">
+                <div class="hub-card{' hub-destaque' if agente['id'] == 'recreio' else ''}">
                     <span class="hub-emoji">{agente['emoji']}</span>
                     <div class="hub-nome">{agente['nome']}</div>
                     <div class="hub-cat">{agente['categoria']}</div>
