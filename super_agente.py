@@ -22255,6 +22255,172 @@ SA_PILOTO = {
                       "💡 Dica de exercício", "📊 Como está meu progresso"],
     },
 }
+# ── Os outros agentes (mesma moldura; conquistas geradas a partir das métricas) ──
+def _M(id_, nome, icone, tipo, **kw):
+    d = {"id": id_, "nome": nome, "icone": icone, "tipo": tipo}
+    d.update(kw)
+    return d
+
+
+def _pg_conquistas_auto(metricas):
+    """Seis conquistas montadas a partir do que o agente acompanha."""
+    out = []
+    for m in metricas:
+        t, i, n, nm = m["tipo"], m["id"], m["icone"], m["nome"].lower()
+        if t == "evento":
+            out.append((n, f"Primeiro registro: {nm}", lambda d, i=i: d.contar(i) >= 1))
+            out.append(("🔟", f"10 registros: {nm}", lambda d, i=i: d.contar(i) >= 10))
+        elif t in ("ultimo",) and m.get("meta"):
+            out.append(("🎯", f"Chegou na meta: {nm}", lambda d, i=i: bool(d.meta(i)) and d.contar(i) >= 2 and d.chegou_meta(i)))
+        elif t == "soma" and m.get("meta"):
+            out.append(("🏆", f"Meta batida: {nm}", lambda d, i=i: bool(d.meta(i)) and d.total(i) >= d.meta(i)))
+        elif t == "dia" and m.get("meta"):
+            out.append((n, f"Meta do dia batida: {nm}", lambda d, i=i: bool(d.meta(i)) and d.melhor_dia(i) >= d.meta(i)))
+        elif t == "data":
+            out.append(("📅", f"{m['nome']} marcada", lambda d, i=i: d.proxima_data(i) is not None))
+        elif t == "escolha":
+            out.append(("⭐", f"5 dias ótimos: {nm}", lambda d, i=i: d.contar_valor(i, 1.0) >= 5))
+        elif t == "recorde":
+            out.append(("🏆", "Primeiro recorde", lambda d, i=i: d.contar(i) >= 1))
+    out = out[:4]
+    out.append(("🔥", "7 dias seguidos registrando", lambda d: d.sequencia() >= 7))
+    out.append(("💯", "30 registros no total", lambda d: len(d.regs) >= 30))
+    return out
+
+
+_PG_ESCOLHA_DIA = {"🚀 Ótimo": 1.0, "🙂 Bom": 0.7, "😐 Mais ou menos": 0.4, "😔 Difícil": 0.1}
+
+SA_PILOTO.update({
+    "concursos": {"cor": "#7C3AED", "clara": "#EDE9FE", "frase": "Horas, questões e acertos rumo à aprovação.",
+        "metricas": [_M("questoes", "Questões resolvidas", "📝", "dia", valor="Quantas questões agora", unidade="questões", meta="Meta de questões por dia"),
+                     _M("acertos", "Acertos no simulado", "🎯", "ultimo", valor="Acertos (%)", unidade="%", meta="Meta de acertos (%)"),
+                     _M("horas", "Horas de estudo", "⏱️", "dia", valor="Horas estudadas agora", unidade="h", meta="Meta de horas por dia", passo=0.5),
+                     _M("prova", "Data da prova", "📅", "data", texto="Concurso")],
+        "msg_tipos": ["⏰ Lembrete de estudar", "📝 Questão do dia", "💡 Dica de prova", "🔁 Lembrete de revisão", "📅 Contagem para a prova"]},
+    "ingles": {"cor": "#2563EB", "clara": "#DBEAFE", "frase": "Um pouco de inglês todo dia faz diferença.",
+        "metricas": [_M("minutos", "Minutos praticando", "⏱️", "dia", valor="Minutos agora", unidade="min", meta="Meta de minutos por dia", passo=5.0),
+                     _M("palavras", "Palavras novas", "🔤", "soma", valor="Quantas palavras novas", unidade="palavras", meta="Meta de palavras"),
+                     _M("aula", "Aulas concluídas", "📚", "evento", texto="Tema da aula"),
+                     _M("fala", "Confiança para falar", "🗣️", "escolha", opcoes=_PG_ESCOLHA_DIA)],
+        "msg_tipos": ["🔤 Palavra do dia", "💬 Frase do dia em inglês", "⏰ Lembrete de praticar", "🎯 Mini desafio de inglês", "🔥 Motivação"]},
+    "investigacao": {"cor": "#334155", "clara": "#E2E8F0", "frase": "Treine o raciocínio de detetive todo dia.",
+        "metricas": [_M("caso", "Casos analisados", "🔍", "evento", texto="Nome do caso"),
+                     _M("desafio", "Desafios resolvidos", "🧩", "evento", texto="Desafio"),
+                     _M("treino", "Treino de raciocínio", "🧠", "dia", valor="Minutos treinando", unidade="min", meta="Meta de minutos por dia", passo=5.0),
+                     _M("foco", "Foco do dia", "🎯", "escolha", opcoes=_PG_ESCOLHA_DIA)],
+        "msg_tipos": ["🧩 Enigma do dia", "🧠 Dica de lógica", "🔬 Curiosidade forense", "🔍 Lembrete de revisar o caso", "🔥 Motivação"]},
+    "financeiro": {"cor": "#059669", "clara": "#D1FAE5", "frase": "Gastos, dívidas e reserva sob controle.",
+        "metricas": [_M("reserva", "Reserva de emergência", "🛟", "soma", valor="Quanto guardou (R$)", unidade="R$", meta="Meta da reserva (R$)"),
+                     _M("gasto", "Gastos do dia", "💸", "dia", valor="Quanto gastou (R$)", unidade="R$", meta="Limite de gasto por dia (R$)"),
+                     _M("divida", "Dívida restante", "📉", "ultimo", valor="Quanto ainda deve (R$)", unidade="R$", meta="Meta (R$)"),
+                     _M("controle", "Dia sem gasto por impulso", "✅", "escolha", opcoes={"✅ Sim": 1.0, "⚠️ Quase": 0.5, "❌ Não": 0.0})],
+        "msg_tipos": ["📝 Lembrete de anotar os gastos", "💡 Dica de economia", "📅 Lembrete de contas a pagar", "🛟 Motivação para a reserva", "🎯 Desafio da semana"]},
+    "seducao_ia": {"cor": "#DB2777", "clara": "#FCE7F3", "frase": "Confiança, charme e boa conversa, um dia de cada vez.",
+        "metricas": [_M("conversa", "Conversas iniciadas", "💬", "evento", texto="Onde / com quem"),
+                     _M("oratoria", "Treinos de oratória", "🎤", "evento", texto="Tema", valor="Minutos", unidade="min"),
+                     _M("desafio", "Desafios sociais", "🔥", "evento", texto="Desafio"),
+                     _M("confianca", "Confiança do dia", "⚡", "escolha", opcoes=_PG_ESCOLHA_DIA)],
+        "msg_tipos": ["🔥 Desafio social do dia", "💬 Dica de conversa", "💪 Frase de confiança", "👁️ Dica de linguagem corporal", "✨ Motivação"]},
+    "invencoes": {"cor": "#CA8A04", "clara": "#FEF9C3", "frase": "Da ideia ao lançamento, passo a passo.",
+        "metricas": [_M("ideia", "Ideias registradas", "💡", "evento", texto="A ideia"),
+                     _M("etapa", "Etapas concluídas", "✅", "evento", texto="Etapa"),
+                     _M("validacao", "Pessoas que validaram", "🙋", "soma", valor="Quantas pessoas", unidade="pessoas", meta="Meta de validações"),
+                     _M("lancamento", "Data do lançamento", "🚀", "data", texto="Produto")],
+        "msg_tipos": ["💡 Provocação criativa", "🧪 Dica de validação", "👣 Lembrete do próximo passo", "🚀 Contagem para o lançamento", "🔥 Motivação"]},
+    "nexus": {"cor": "#4F46E5", "clara": "#E0E7FF", "frase": "Produção, público e vendas do seu lançamento.",
+        "metricas": [_M("producao", "Capítulos e aulas prontos", "🎬", "evento", texto="Capítulo / aula"),
+                     _M("leads", "Pessoas no grupo", "👥", "ultimo", valor="Quantas pessoas agora", unidade="pessoas", meta="Meta de pessoas"),
+                     _M("vendas", "Vendas", "💰", "soma", valor="Quantas vendas", unidade="vendas", meta="Meta de vendas"),
+                     _M("lancamento", "Data do lançamento", "🚀", "data", texto="Produto")],
+        "msg_tipos": ["🎬 Lembrete de produção", "✍️ Dica de texto de venda", "📣 Ideia de post", "🚀 Contagem para o lançamento", "🔥 Motivação"]},
+    "consultor_jur": {"cor": "#1E3A8A", "clara": "#DBEAFE", "frase": "Prazos, provas e direitos organizados.",
+        "metricas": [_M("prazo", "Próximo prazo ou audiência", "📅", "data", texto="O que é"),
+                     _M("documento", "Documentos reunidos", "📂", "evento", texto="Documento"),
+                     _M("consulta", "Dúvidas consultadas", "⚖️", "evento", texto="Assunto"),
+                     _M("resolvido", "Casos resolvidos", "✅", "evento", texto="Caso")],
+        "msg_tipos": ["📅 Lembrete de prazo", "🛒 Direito do consumidor do dia", "📂 Lembrete de juntar provas", "📱 Alerta de golpe comum", "💡 Seu direito em 1 minuto"]},
+    "mente_poderosa": {"cor": "#0D9488", "clara": "#CCFBF1", "frase": "Cuide da mente com pequenos passos diários.",
+        "metricas": [_M("humor", "Humor do dia", "🙂", "escolha", opcoes=_PG_ESCOLHA_DIA),
+                     _M("meditacao", "Meditação", "🧘", "dia", valor="Minutos meditando", unidade="min", meta="Meta de minutos por dia", passo=5.0),
+                     _M("ansiedade", "Nível de ansiedade", "🌊", "ultimo", valor="De 0 a 10", unidade="", meta="Nível que quer chegar (0 a 10)", passo=1.0),
+                     _M("gratidao", "Gratidões", "🙏", "evento", texto="Sou grato por...")],
+        "msg_tipos": ["🌬️ Respiração de 1 minuto", "💛 Frase de autoestima", "🧘 Lembrete de meditar", "❓ Pergunta para refletir", "🙏 Lembrete de gratidão"]},
+    "pet_inteligente": {"cor": "#EA580C", "clara": "#FFEDD5", "frase": "Saúde, rotina e carinho do seu pet.",
+        "metricas": [_M("peso", "Peso do pet", "⚖️", "ultimo", valor="Peso (kg)", unidade="kg", meta="Peso ideal (kg)", passo=0.1),
+                     _M("passeio", "Passeios", "🐕", "evento", texto="Onde", valor="Minutos", unidade="min"),
+                     _M("vacina", "Próxima vacina ou consulta", "💉", "data", texto="O que é"),
+                     _M("remedio", "Remédios e vermífugos dados", "💊", "evento", texto="Qual")],
+        "msg_tipos": ["🐕 Lembrete de passeio", "💉 Lembrete de vacina e vermífugo", "🦴 Dica de cuidado", "💧 Lembrete de água e ração", "🐾 Curiosidade sobre pets"]},
+    "motos_classicas": {"cor": "#B91C1C", "clara": "#FEE2E2", "frase": "Sua clássica bem cuidada e rodando.",
+        "metricas": [_M("km", "Quilômetros rodados", "🛣️", "soma", valor="Km rodados", unidade="km", meta="Meta de km"),
+                     _M("manutencao", "Manutenções", "🔧", "evento", texto="Serviço", valor="Valor (R$)", unidade="R$"),
+                     _M("restauracao", "Gasto na restauração", "💰", "soma", valor="Valor (R$)", unidade="R$", meta="Orçamento total (R$)"),
+                     _M("revisao", "Próxima revisão", "📅", "data", texto="O que fazer")],
+        "msg_tipos": ["🔧 Lembrete de manutenção", "🏍️ Curiosidade de moto clássica", "🧽 Dica de conservação", "🛣️ Lembrete de rodar a moto", "📅 Lembrete da revisão"]},
+    "classicos_ia": {"cor": "#92400E", "clara": "#FEF3C7", "frase": "Seu carro antigo bem cuidado e valorizado.",
+        "metricas": [_M("km", "Quilômetros rodados", "🛣️", "soma", valor="Km rodados", unidade="km", meta="Meta de km"),
+                     _M("manutencao", "Manutenções", "🔧", "evento", texto="Serviço", valor="Valor (R$)", unidade="R$"),
+                     _M("restauracao", "Gasto na restauração", "💰", "soma", valor="Valor (R$)", unidade="R$", meta="Orçamento total (R$)"),
+                     _M("revisao", "Próxima revisão", "📅", "data", texto="O que fazer")],
+        "msg_tipos": ["🔧 Lembrete de manutenção", "🚗 Curiosidade de carro clássico", "🧽 Dica de conservação", "🛣️ Lembrete de rodar o carro", "📅 Lembrete da revisão"]},
+    "guardiao": {"cor": "#475569", "clara": "#E2E8F0", "frase": "Mais segurança no dia a dia, para você e sua família.",
+        "metricas": [_M("checkin", "Trajetos com check-in", "🚶", "evento", texto="Trajeto"),
+                     _M("golpe", "Golpes identificados", "📱", "evento", texto="Tipo de golpe"),
+                     _M("checklist", "Itens de segurança feitos", "☑️", "soma", valor="Quantos itens", unidade="itens", meta="Meta de itens"),
+                     _M("seguranca", "Sensação de segurança", "🛡️", "escolha", opcoes=_PG_ESCOLHA_DIA)],
+        "msg_tipos": ["📱 Alerta de golpe comum", "🚶 Dica de segurança no trajeto", "🏠 Lembrete de segurança em casa", "🧳 Dica para viagem", "👵 Dica para proteger idosos e crianças"]},
+    "tenda_ravengar": {"cor": "#6D28D9", "clara": "#EDE9FE", "frase": "Seus momentos de reflexão e intenção.",
+        "metricas": [_M("consulta", "Consultas ao oráculo", "🔮", "evento", texto="Esfera (amor, trabalho...)"),
+                     _M("intencao", "Intenções do dia", "🕯️", "evento", texto="Minha intenção"),
+                     _M("sinal", "Sinais anotados", "✨", "evento", texto="O que aconteceu"),
+                     _M("energia", "Energia do dia", "🌙", "escolha", opcoes=_PG_ESCOLHA_DIA)],
+        "msg_tipos": ["🔮 Mensagem do oráculo do dia", "🕯️ Intenção do dia", "🌙 Reflexão da noite", "🃏 Carta do dia", "✨ Frase inspiradora"]},
+    "vida_inteligente": {"cor": "#0891B2", "clara": "#CFFAFE", "frase": "Objetivos, hábitos e foco no que importa.",
+        "metricas": [_M("missao", "Missões do dia cumpridas", "🚀", "evento", texto="Missão"),
+                     _M("habito", "Hábitos feitos", "🔥", "evento", texto="Hábito"),
+                     _M("foco", "Horas de foco", "⏰", "dia", valor="Horas focadas agora", unidade="h", meta="Meta de horas por dia", passo=0.5),
+                     _M("dia", "Como foi o dia", "🌙", "escolha", opcoes=_PG_ESCOLHA_DIA)],
+        "msg_tipos": ["🚀 Missão do dia", "🔥 Lembrete do hábito", "🌙 Revisão da noite", "🎯 Frase de foco", "📅 Planejamento da semana"]},
+    "investidor": {"cor": "#15803D", "clara": "#DCFCE7", "frase": "Aprenda a investir e acompanhe sua evolução.",
+        "metricas": [_M("curso", "Cursos concluídos", "🎓", "evento", texto="Curso"),
+                     _M("aporte", "Aportes", "💵", "soma", valor="Valor investido (R$)", unidade="R$", meta="Meta de aportes (R$)"),
+                     _M("patrimonio", "Patrimônio investido", "📈", "ultimo", valor="Total investido hoje (R$)", unidade="R$", meta="Meta de patrimônio (R$)"),
+                     _M("estudo", "Minutos estudando", "📚", "dia", valor="Minutos agora", unidade="min", meta="Meta de minutos por dia", passo=5.0)],
+        "msg_tipos": ["📚 Conceito do dia", "💵 Lembrete de aporte", "⏰ Lembrete de estudar", "❓ Mito ou verdade", "🔥 Motivação"]},
+    "doa": {"cor": "#16A34A", "clara": "#DCFCE7", "frase": "Seu impacto solidário, com segurança.",
+        "metricas": [_M("doacao", "Doações", "💚", "soma", valor="Valor doado (R$)", unidade="R$", meta="Meta de doações (R$)"),
+                     _M("voluntario", "Horas de voluntariado", "🤝", "soma", valor="Horas", unidade="h", meta="Meta de horas", passo=0.5),
+                     _M("verificacao", "Instituições verificadas", "🔎", "evento", texto="Instituição"),
+                     _M("causa", "Causas apoiadas", "🌱", "evento", texto="Causa")],
+        "msg_tipos": ["🔎 Lembrete de verificar antes de doar", "🤝 Ideia de como ajudar", "📅 Lembrete de voluntariado", "💚 Seu impacto do mês", "✨ Motivação solidária"]},
+    "campanha360": {"cor": "#E11D48", "clara": "#FFE4E6", "frase": "Posts, contatos e vendas da sua campanha.",
+        "metricas": [_M("post", "Posts publicados", "📣", "evento", texto="Rede / tema"),
+                     _M("contatos", "Contatos recebidos", "📥", "dia", valor="Quantos contatos agora", unidade="contatos", meta="Meta de contatos por dia"),
+                     _M("vendas", "Vendas", "💰", "soma", valor="Valor vendido (R$)", unidade="R$", meta="Meta de vendas (R$)"),
+                     _M("fim", "Fim da campanha", "🏁", "data", texto="Campanha")],
+        "msg_tipos": ["💡 Ideia de post", "📣 Lembrete de publicar", "💬 Dica de venda no WhatsApp", "📥 Lembrete de responder clientes", "🔥 Motivação"]},
+    "oraculo_vida": {"cor": "#9333EA", "clara": "#F3E8FF", "frase": "Diagnóstico, metas e evolução contínua.",
+        "metricas": [_M("meta", "Metas cumpridas", "✅", "evento", texto="Meta"),
+                     _M("nota", "Nota da vida", "🌟", "ultimo", valor="De 0 a 10", unidade="", meta="Nota que quer chegar", passo=0.5),
+                     _M("habito", "Hábitos feitos", "🔥", "evento", texto="Hábito"),
+                     _M("humor", "Humor do dia", "🙂", "escolha", opcoes=_PG_ESCOLHA_DIA)],
+        "msg_tipos": ["🎯 Missão do dia", "❓ Pergunta poderosa", "🗓️ Lembrete da revisão semanal", "📈 Lembrete de registrar", "🔥 Motivação"]},
+    "jornada": {"cor": "#0F766E", "clara": "#CCFBF1", "frase": "Conhecer, compreender, transformar.",
+        "metricas": [_M("reflexao", "Reflexões escritas", "📓", "evento", texto="Sobre o quê"),
+                     _M("sessao", "Conversas com especialistas", "🧑‍🏫", "evento", texto="Especialista"),
+                     _M("autoestima", "Autoestima", "💛", "ultimo", valor="De 0 a 10", unidade="", meta="Onde quer chegar (0 a 10)", passo=1.0),
+                     _M("emocao", "Emoção do dia", "🌈", "escolha", opcoes=_PG_ESCOLHA_DIA)],
+        "msg_tipos": ["❓ Pergunta de autoconhecimento", "🧘 Exercício de 2 minutos", "🧭 Lembrete da jornada", "💛 Frase para o dia", "🙏 Lembrete de gratidão"]},
+    "recreio": {"cor": "#16A34A", "clara": "#DCFCE7", "frase": "Hora do intervalo: jogue e acompanhe seus títulos.",
+        "metricas": [_M("partida", "Partidas jogadas", "🎮", "evento", texto="Jogo (Copa ou F1)"),
+                     _M("copa", "Títulos da Copa", "🏆", "evento", texto="Time"),
+                     _M("f1", "Vitórias na Fórmula 1", "🏎️", "evento", texto="Circuito"),
+                     _M("diversao", "Diversão do dia", "😄", "escolha", opcoes=_PG_ESCOLHA_DIA)],
+        "msg_tipos": ["🎮 Desafio do dia", "⏸️ Lembrete de fazer uma pausa", "⚽ Curiosidade sobre futebol", "🏎️ Curiosidade sobre Fórmula 1", "🔥 Motivação"]},
+})
+for _k, _c in SA_PILOTO.items():
+    _c.setdefault("conquistas", _pg_conquistas_auto(_c["metricas"]))
+
 _PG_TONS = ["🎉 Animado", "🎯 Direto ao ponto", "💛 Carinhoso", "😄 Divertido"]
 
 
@@ -22623,9 +22789,9 @@ def _pg_css(cor, clara):
     .stApp .st-key-sa_shell [data-testid="stTab"][aria-selected="true"] p {{ color:{cor} !important; font-weight:700 !important; }}
     .stApp .st-key-sa_shell .react-aria-SelectionIndicator {{ background-color:{cor} !important; }}
     .stApp .pg-h {{ font-size:1.12em; font-weight:800; color:#0F172A !important; margin:6px 0 4px; }}
-    .st-key-pg_area .stButton>button, .st-key-msg_area .stButton>button {{ background:#fff !important; color:#0F172A !important;
+    .st-key-pg_area .stButton>button, .st-key-msg_area .stButton>button, .st-key-tut_area .stButton>button {{ background:#fff !important; color:#0F172A !important;
         border:1px solid #CBD5E1 !important; box-shadow:none !important; border-radius:12px !important; height:auto !important; min-height:2.6em; }}
-    .stApp .st-key-pg_area .stButton>button p, .stApp .st-key-msg_area .stButton>button p,
+    .stApp .st-key-pg_area .stButton>button p, .stApp .st-key-msg_area .stButton>button p, .stApp .st-key-tut_area .stButton>button p,
     .stApp .st-key-pg_area .stButton>button span, .stApp .st-key-msg_area .stButton>button span,
     .stApp .st-key-pg_area .stButton>button div, .stApp .st-key-msg_area .stButton>button div {{ color:#0F172A !important; }}
     .st-key-pg_area .stButton>button:hover, .st-key-msg_area .stButton>button:hover {{ border-color:{cor} !important; background:{clara} !important; }}
@@ -22636,7 +22802,7 @@ def _pg_css(cor, clara):
     .stApp .st-key-pg_area [data-testid="stFormSubmitButton"] button p, .stApp .st-key-msg_area [data-testid="stFormSubmitButton"] button p {{ color:#fff !important; }}
     .stApp .st-key-msg_area [data-testid="stMultiSelect"] [data-tag] {{ background-color:{cor} !important; }}
     .stApp .st-key-msg_area [data-testid="stMultiSelect"] [data-tag] span, .stApp .st-key-msg_area [data-testid="stMultiSelect"] [data-tag] button {{ color:#fff !important; }}
-    .stApp .st-key-msg_area button[data-variant][aria-checked="true"], .stApp .st-key-msg_area button[data-variant][aria-pressed="true"],
+    .stApp .st-key-msg_area button[data-variant][aria-checked="true"], .stApp .st-key-msg_area button[data-variant][aria-pressed="true"], .stApp .st-key-tut_area button[data-variant]:hover,
     .stApp .st-key-msg_area button[data-variant][data-selected="true"] {{ background:{clara} !important; border-color:{cor} !important; }}
     .stApp .st-key-msg_area button[data-variant][aria-checked="true"] p, .stApp .st-key-msg_area button[data-variant][data-selected="true"] p {{ color:{cor} !important; font-weight:700 !important; }}
 
@@ -22759,7 +22925,7 @@ def _pg_kpi(m, dados):
 def _pg_aba_progresso(agente, cfg, banco, dados):
     aid = agente["id"]
     cor = cfg["cor"]
-    if not banco.remoto:
+    if not banco.remoto and not st.session_state.get("_pg_demo"):
         st.markdown('<div class="pg-aviso">🧪 Modo teste: o banco de dados ainda não foi ligado, então seus registros ficam '
                     'só enquanto esta página estiver aberta.</div>', unsafe_allow_html=True)
     elif banco.erro:
@@ -22992,7 +23158,11 @@ def _pg_tel_ok(t):
 
 
 def _pg_zap(mensagens, hora="09:00"):
-    bol = "".join(f'<div class="b">{html.escape(m)}<div class="h">{hora} ✓✓</div></div>' for m in mensagens)
+    def _fmt(m):
+        t = html.escape(m)
+        t = re.sub(r"\*([^*\n]+)\*", r"<b>\1</b>", t)
+        return re.sub(r"_([^_\n]+)_", r"<i>\1</i>", t)
+    bol = "".join(f'<div class="b">{_fmt(m)}<div class="h">{hora} ✓✓</div></div>' for m in mensagens)
     return f'<div class="pg-zap"><div class="top">🤖 Meus Agentes IA</div>{bol}</div>'
 
 
@@ -23003,7 +23173,7 @@ _PG_N8N_ENVIO = '{\n  "name": "Super Agente · Mensagens programadas",\n  "nodes
 _PG_N8N_SAIR = '{\n  "name": "Super Agente · Responder SAIR",\n  "nodes": [\n    {\n      "parameters": {\n        "content": "## Super Agente · responder SAIR\\nQuando alguém responde **SAIR** no WhatsApp, este fluxo desliga as mensagens dessa pessoa e confirma.\\n\\n1. Troque os valores em **⚙️ Configuração**.\\n2. Ative o fluxo e copie a **Production URL** do primeiro bloco.\\n3. Na Evolution API, coloque essa URL como webhook da instância (evento MESSAGES_UPSERT).\\n\\nSe a sua instância já manda o webhook para outro fluxo (ex.: atendimento), me avise que eu junto os dois.",\n        "height": 300,\n        "width": 440\n      },\n      "id": "b9c94963-09ac-4d70-ab43-aa14eb115b89",\n      "name": "Leia-me",\n      "type": "n8n-nodes-base.stickyNote",\n      "typeVersion": 1,\n      "position": [\n        -40,\n        -60\n      ]\n    },\n    {\n      "parameters": {\n        "httpMethod": "POST",\n        "path": "super-agente-sair",\n        "options": {}\n      },\n      "id": "8a7cabf5-a92a-4599-b083-c1729b3088d1",\n      "name": "📩 Mensagem recebida (Evolution)",\n      "type": "n8n-nodes-base.webhook",\n      "typeVersion": 2,\n      "position": [\n        0,\n        300\n      ],\n      "webhookId": "5689ac90-078b-4a53-9472-fd90a55524d1"\n    },\n    {\n      "parameters": {\n        "mode": "manual",\n        "assignments": {\n          "assignments": [\n            {\n              "id": "e5c09bee-7c91-4e27-bfc5-b1da4c7f8b76",\n              "name": "supabase_url",\n              "value": "https://SEU-PROJETO.supabase.co",\n              "type": "string"\n            },\n            {\n              "id": "1faf70ca-4271-486d-8501-ca7a0c7e6aae",\n              "name": "supabase_key",\n              "value": "COLE_AQUI_A_SERVICE_ROLE_KEY",\n              "type": "string"\n            },\n            {\n              "id": "bac3bcbb-0702-44e2-87f7-294fa00b92d7",\n              "name": "evolution_url",\n              "value": "https://SUA-EVOLUTION.up.railway.app",\n              "type": "string"\n            },\n            {\n              "id": "62b4df6a-40ed-4cdc-afc8-8b7bdc49bab6",\n              "name": "evolution_key",\n              "value": "COLE_AQUI_A_APIKEY_DA_EVOLUTION",\n              "type": "string"\n            },\n            {\n              "id": "6d5ca59c-6d82-432d-8747-bff2f6da847f",\n              "name": "instancia",\n              "value": "NOME_DA_INSTANCIA",\n              "type": "string"\n            }\n          ]\n        },\n        "options": {}\n      },\n      "id": "ec144336-45e0-44a2-8709-c14b621816b3",\n      "name": "⚙️ Configuração",\n      "type": "n8n-nodes-base.set",\n      "typeVersion": 3.4,\n      "position": [\n        220,\n        300\n      ]\n    },\n    {\n      "parameters": {\n        "conditions": {\n          "options": {\n            "caseSensitive": false,\n            "leftValue": "",\n            "typeValidation": "loose",\n            "version": 2\n          },\n          "conditions": [\n            {\n              "id": "c5e1b840-92fa-45e3-ad1e-71397710f2ff",\n              "leftValue": "={{ ($(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.message.conversation || $(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.message.extendedTextMessage?.text || \'\').trim().toUpperCase() }}",\n              "rightValue": "SAIR",\n              "operator": {\n                "type": "string",\n                "operation": "equals"\n              }\n            },\n            {\n              "id": "946e272e-986f-4a4d-ba59-9f4a301cdaf2",\n              "leftValue": "={{ $(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.key.fromMe }}",\n              "rightValue": false,\n              "operator": {\n                "type": "boolean",\n                "operation": "false",\n                "singleValue": true\n              }\n            }\n          ],\n          "combinator": "and"\n        },\n        "options": {}\n      },\n      "id": "7d96cbd8-ab8f-47ea-813c-f282d4dcc156",\n      "name": "É SAIR?",\n      "type": "n8n-nodes-base.if",\n      "typeVersion": 2.2,\n      "position": [\n        440,\n        300\n      ]\n    },\n    {\n      "parameters": {\n        "method": "POST",\n        "url": "={{ $(\'⚙️ Configuração\').first().json.supabase_url }}/rest/v1/rpc/ma_sair_por_telefone",\n        "sendHeaders": true,\n        "headerParameters": {\n          "parameters": [\n            {\n              "name": "apikey",\n              "value": "={{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            },\n            {\n              "name": "Authorization",\n              "value": "=Bearer {{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            }\n          ]\n        },\n        "sendBody": true,\n        "specifyBody": "json",\n        "jsonBody": "={{ JSON.stringify({ p_telefone: $(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.key.remoteJid.split(\'@\')[0] }) }}",\n        "options": {}\n      },\n      "id": "d0979dd4-9194-4598-8986-5be9b724a8a4",\n      "name": "🚫 Parar mensagens",\n      "type": "n8n-nodes-base.httpRequest",\n      "typeVersion": 4.2,\n      "position": [\n        680,\n        240\n      ]\n    },\n    {\n      "parameters": {\n        "method": "POST",\n        "url": "={{ $(\'⚙️ Configuração\').first().json.evolution_url }}/message/sendText/{{ $(\'⚙️ Configuração\').first().json.instancia }}",\n        "sendHeaders": true,\n        "headerParameters": {\n          "parameters": [\n            {\n              "name": "apikey",\n              "value": "={{ $(\'⚙️ Configuração\').first().json.evolution_key }}"\n            }\n          ]\n        },\n        "sendBody": true,\n        "specifyBody": "json",\n        "jsonBody": "={{ JSON.stringify({ number: $(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.key.remoteJid.split(\'@\')[0], text: \'Pronto! Você não vai mais receber mensagens programadas do Meus Agentes IA. Para voltar, é só ativar de novo no Super Agente. 💚\' }) }}",\n        "options": {}\n      },\n      "id": "103c5141-52e5-43a5-a75c-b4d2fc5a2af8",\n      "name": "💬 Confirmar para a pessoa",\n      "type": "n8n-nodes-base.httpRequest",\n      "typeVersion": 4.2,\n      "position": [\n        920,\n        240\n      ]\n    }\n  ],\n  "connections": {\n    "📩 Mensagem recebida (Evolution)": {\n      "main": [\n        [\n          {\n            "node": "⚙️ Configuração",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    },\n    "⚙️ Configuração": {\n      "main": [\n        [\n          {\n            "node": "É SAIR?",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    },\n    "É SAIR?": {\n      "main": [\n        [\n          {\n            "node": "🚫 Parar mensagens",\n            "type": "main",\n            "index": 0\n          }\n        ],\n        []\n      ]\n    },\n    "🚫 Parar mensagens": {\n      "main": [\n        [\n          {\n            "node": "💬 Confirmar para a pessoa",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    }\n  },\n  "settings": {\n    "executionOrder": "v1",\n    "timezone": "America/Sao_Paulo"\n  },\n  "pinData": {}\n}'
 
 
-def _pg_kit_dono():
+def _pg_kit_dono(suf=""):
     with st.expander("🛠️ Para o dono do app: ligar o banco e o WhatsApp"):
         st.markdown(
             "1. Crie um projeto grátis em **supabase.com** → *SQL Editor* → cole o arquivo **SQL** abaixo → *Run*.\n"
@@ -23014,15 +23184,15 @@ def _pg_kit_dono():
             "5. No fluxo do SAIR, copie a *Production URL* e coloque como webhook da instância na Evolution (MESSAGES_UPSERT).\n\n"
             "Depois disso este quadro some e as mensagens começam a sair.")
         a, b, c = st.columns(3)
-        a.download_button("🗄️ SQL do Supabase", _PG_SQL, "supabase_super_agente.sql", "text/plain", use_container_width=True, key="pg_kit_sql")
-        b.download_button("📲 Fluxo de envio (n8n)", _PG_N8N_ENVIO, "n8n_mensagens_programadas.json", "application/json", use_container_width=True, key="pg_kit_n1")
-        c.download_button("🚫 Fluxo do SAIR (n8n)", _PG_N8N_SAIR, "n8n_responder_sair.json", "application/json", use_container_width=True, key="pg_kit_n2")
+        a.download_button("🗄️ SQL do Supabase", _PG_SQL, "supabase_super_agente.sql", "text/plain", use_container_width=True, key="pg_kit_sql" + suf)
+        b.download_button("📲 Fluxo de envio (n8n)", _PG_N8N_ENVIO, "n8n_mensagens_programadas.json", "application/json", use_container_width=True, key="pg_kit_n1" + suf)
+        c.download_button("🚫 Fluxo do SAIR (n8n)", _PG_N8N_SAIR, "n8n_responder_sair.json", "application/json", use_container_width=True, key="pg_kit_n2" + suf)
 
 
 def _pg_aba_mensagens(agente, cfg, banco, dados, progs):
     aid = agente["id"]
     nome = st.session_state.get("sa_usuario", "") or ""
-    if not banco.remoto:
+    if not banco.remoto and not st.session_state.get("_pg_demo"):
         st.markdown('<div class="pg-aviso">🧪 Modo teste: as mensagens só passam a sair de verdade quando o banco de dados '
                     'e o envio pelo WhatsApp forem ligados. Você já pode montar e ver a prévia.</div>', unsafe_allow_html=True)
         _pg_kit_dono()
@@ -23100,7 +23270,7 @@ def _pg_aba_mensagens(agente, cfg, banco, dados, progs):
 
     if st.button("🚀 Ativar programação", key=f"msg_ativar_{aid}", use_container_width=True, type="primary",
                  disabled=not (tipos and proximo)):
-        if not banco.remoto:
+        if not banco.remoto and not st.session_state.get("_pg_demo"):
             st.info("🧪 Modo teste: a programação foi montada, mas só passa a valer quando o banco de dados for ligado.")
         if not ativo_tel and banco.remoto:
             st.warning("Primeiro salve seu número de WhatsApp aqui em cima.")
@@ -23175,6 +23345,189 @@ def _pg_aba_mensagens(agente, cfg, banco, dados, progs):
                                 unsafe_allow_html=True)
 
 
+
+# ── Tutorial + chat de ajuda contínuo ─────────────────────────────────────
+@st.cache_data(show_spinner=False)
+def _pg_secoes(codigo_key):
+    """Títulos e descrições das abas do agente, tirados do próprio código dele."""
+    import ast as _ast
+    try:
+        arvore = _ast.parse(_CODIGOS_AGENTES.get(codigo_key, ""))
+    except Exception:
+        return []
+    out, vistos = [], set()
+    for w in _ast.walk(arvore):
+        if not isinstance(w, _ast.With):
+            continue
+        nomes = [getattr(i.context_expr, "id", "") for i in w.items]
+        if not any(n.startswith(("_tab", "tab", "aba")) for n in nomes):
+            continue
+        tit = desc = None
+        for n in _ast.walk(w):
+            if (isinstance(n, _ast.Call) and isinstance(n.func, _ast.Attribute) and getattr(n.func.value, "id", "") == "st"
+                    and n.args and isinstance(n.args[0], _ast.Constant) and isinstance(n.args[0].value, str)):
+                v = n.args[0].value.strip()
+                if n.func.attr in ("header", "subheader", "title") and not tit:
+                    tit = v
+                elif (n.func.attr in ("markdown", "caption") and tit and not desc and "<" not in v
+                      and not v.startswith("#") and 15 < len(v) < 260):
+                    desc = v
+            if tit and desc:
+                break
+        if tit and tit not in vistos:
+            vistos.add(tit)
+            out.append((tit, desc or ""))
+    return out
+
+
+_PG_EXPLICA_TIPO = {
+    "evento": "cada vez que acontece, você registra (pode anotar um detalhe e um número)",
+    "ultimo": "registre a medida sempre que medir; o app mostra a evolução num gráfico e a distância até a meta",
+    "dia": "registre ao longo do dia; o app soma o total de hoje e compara com a sua meta diária",
+    "soma": "cada valor registrado vai somando; o app mostra quanto falta para a meta",
+    "data": "marque a data e o app faz a contagem regressiva",
+    "escolha": "responda como foi o seu dia; o app calcula a % dos últimos 7 dias",
+    "recorde": "registre o exercício e a carga; o app guarda o seu melhor em cada exercício",
+}
+
+_PG_PASSOS_MSG = [
+    ("Abra a aba 📲 Mensagens", "Fica logo abaixo do cabeçalho colorido deste agente."),
+    ("Salve seu WhatsApp", "Digite o número com DDD (ex.: 11 98765-4321), marque a autorização e clique em ✅ Salvar meu número. Só precisa fazer uma vez."),
+    ("Escolha o tipo de mensagem", "Marque um ou mais tipos (lembretes, dicas, motivação). Eles vão se alternando."),
+    ("Escolha quando", "Todo dia, dias da semana ou a cada X dias, o horário e o tom (animado, direto, carinhoso ou divertido)."),
+    ("Veja um exemplo", "O botão 👀 Ver exemplo mostra no celular desenhado como a mensagem vai chegar."),
+    ("Ative", "Escolha quantas mensagens preparar (7 a 30) e clique em 🚀 Ativar programação. A IA escreve todas usando o seu progresso."),
+    ("Controle quando quiser", "Em 📋 Suas programações: ⏸️ pausar, 👀 ver as próximas, ♻️ preparar mais 14 e 🗑️ apagar. Para parar tudo, responda SAIR no WhatsApp."),
+]
+
+_PG_FAQ = [
+    ("Meus registros ficam salvos?",
+     "Sim, quando o banco de dados do app está ligado: você pode fechar e voltar outro dia que está tudo lá. "
+     "Se aparecer o aviso “Modo teste”, os registros ficam só enquanto a página estiver aberta."),
+    ("Por que meu progresso sumiu?",
+     "Seus dados ficam ligados à sua chave Groq. Se você entrar com outra chave, o app entende que é outra pessoa. "
+     "Entre de novo com a mesma chave de antes e tudo volta."),
+    ("Quem escreve as mensagens?",
+     "A IA, na hora em que você ativa a programação, usando a sua própria chave Groq e o seu progresso. "
+     "As mensagens ficam prontas e saem uma por vez, no dia e horário escolhidos."),
+    ("A mensagem não chegou. E agora?",
+     "Confira na aba 📲 Mensagens se o número está certo e se a programação está 🟢 ativa e com mensagens prontas. "
+     "O envio pode atrasar até 5 minutos depois do horário. Se o app estiver em modo teste, as mensagens ainda não saem."),
+    ("Como paro de receber?",
+     "Responda SAIR no WhatsApp (para tudo de uma vez) ou pause/apague a programação na aba 📲 Mensagens."),
+    ("As mensagens acabaram",
+     "Quando as mensagens prontas acabam, você recebe um aviso e a programação pausa. Clique em ♻️ +14 para preparar mais e ela volta sozinha."),
+]
+
+_PG_DONO = (
+    "Para o dono do app ligar o sistema: 1) criar um projeto grátis no supabase.com, abrir o SQL Editor, colar o SQL do Super Agente "
+    "(botão 🗄️ SQL do Supabase no quadro do dono, aba 📲 Mensagens) e clicar em Run; 2) em Project Settings → API copiar a Project URL e a "
+    "chave service_role (secreta, nunca no GitHub); 3) no Streamlit Cloud → Settings → Secrets colar SUPABASE_URL e SUPABASE_KEY; "
+    "4) no n8n: criar workflow novo → menu ⋯ → Import from File → arquivo do fluxo de envio; abrir o bloco ⚙️ Configuração e trocar os 5 valores "
+    "(URL e chave do Supabase, URL e apikey da Evolution API, nome da instância do WhatsApp); salvar e ativar (botão Active); "
+    "5) importar também o fluxo do SAIR, trocar os mesmos valores, ativar, copiar a Production URL do bloco de webhook e colocar como webhook "
+    "da instância na Evolution API (evento MESSAGES_UPSERT); 6) testar: salvar o próprio número, ativar uma programação para daqui a poucos "
+    "minutos e esperar até 5 minutos depois do horário. A URL da Evolution e a apikey ficam nas variáveis do serviço da Evolution no Railway "
+    "(AUTHENTICATION_API_KEY) e o nome da instância é o que aparece no gerenciador da Evolution. Atenção: mandar muitas mensagens automáticas "
+    "por um número comum pode fazer o WhatsApp bloquear o número; usar um número separado e começar com poucos usuários."
+)
+
+
+def _pg_base_conhecimento(agente, cfg):
+    sec = _pg_secoes(agente["codigo"])
+    linhas = [f"AGENTE: {agente['nome']} ({agente['categoria']}). {cfg['frase']}",
+              "ABAS DO AGENTE (aba principal com o nome do agente):"]
+    linhas += [f"- {t}: {d}" if d else f"- {t}" for t, d in sec]
+    linhas.append("ABA 📈 MEU PROGRESSO — o que dá para acompanhar:")
+    linhas += [f"- {m['icone']} {m['nome']}: {_PG_EXPLICA_TIPO.get(m['tipo'], '')}" + (" (tem meta)" if m.get("meta") else "")
+               for m in cfg["metricas"]]
+    linhas.append("Também tem: calendário de constância de 30 dias, conquistas, metas (em 🎯 Minhas metas), gráficos de evolução, "
+                  "botão 🤖 Analisar meu progresso com a IA e histórico com opção de apagar registros.")
+    linhas.append("ABA 📲 MENSAGENS — passo a passo:")
+    linhas += [f"{i}. {a}: {b}" for i, (a, b) in enumerate(_PG_PASSOS_MSG, 1)]
+    linhas.append("Tipos de mensagem deste agente: " + ", ".join(cfg["msg_tipos"]) + ", 🔥 Motivação do dia.")
+    linhas.append("DÚVIDAS COMUNS:")
+    linhas += [f"- {q} {r}" for q, r in _PG_FAQ]
+    linhas.append("CONFIGURAÇÃO (só para o dono do app): " + _PG_DONO)
+    return "\n".join(linhas)
+
+
+def _pg_chat_responder(agente, cfg, hist):
+    sistema = (
+        "Você é o ajudante do Super Agente IA, dentro do agente " + agente["nome"] + ". Ensine a pessoa a usar TUDO deste agente, "
+        "com passos curtos e numerados, citando os nomes exatos das abas e botões. Fale em português do Brasil, simples e acolhedor, "
+        "como para quem nunca usou um app assim. Use só as informações abaixo sobre o app; se não souber, diga que não sabe em vez de "
+        "inventar botões ou funções. Se a pessoa perguntar algo do assunto do agente (ex.: viagem, nutrição, treino), responda de forma "
+        "útil e indique em qual aba ela consegue fazer isso no app. Nunca peça nem repita chaves, senhas ou tokens. "
+        "Respostas com no máximo 200 palavras, a menos que peçam mais detalhes.\n\n" + _pg_base_conhecimento(agente, cfg))
+    try:
+        from groq import Groq as _G
+        cli = _G(api_key=st.session_state.get("sa_api_key", ""))
+        r = cli.chat.completions.create(model="openai/gpt-oss-120b", temperature=0.3,
+                                        messages=[{"role": "system", "content": sistema}] + hist[-20:])
+        return r.choices[0].message.content or "Não consegui responder agora. Tente de novo."
+    except Exception as e:
+        return f"⚠️ Não consegui falar com a IA agora ({str(e)[:120]}). Tente de novo em instantes."
+
+
+def _pg_aba_tutorial(agente, cfg, banco):
+    aid = agente["id"]
+    _pg_h(f"🎓 Aprenda a usar o {agente['nome']}")
+    st.markdown(f'<div class="pg-card">Aqui você encontra o passo a passo de tudo e, mais abaixo, um <b>chat com a IA</b> '
+                f'para tirar qualquer dúvida, quantas vezes quiser.</div>', unsafe_allow_html=True)
+
+    _pg_h("🚀 Comece em 3 passos")
+    c1, c2, c3 = st.columns(3)
+    c1.markdown(f'<div class="pg-card"><h4>1. Use o agente</h4>Na aba <b>{agente["emoji"]} {agente["nome"]}</b> ficam todas as '
+                f'ferramentas. Escolha uma aba lá dentro, preencha e clique no botão principal.</div>', unsafe_allow_html=True)
+    c2.markdown('<div class="pg-card"><h4>2. Registre seu progresso</h4>Na aba <b>📈 Meu progresso</b>, escolha o que registrar, '
+                'preencha e clique em <b>💾 Salvar registro</b>. Faça um pouco todo dia para manter a sequência 🔥.</div>', unsafe_allow_html=True)
+    c3.markdown('<div class="pg-card"><h4>3. Receba no WhatsApp</h4>Na aba <b>📲 Mensagens</b>, salve seu número, escolha o tipo, '
+                'os dias e o horário e clique em <b>🚀 Ativar programação</b>.</div>', unsafe_allow_html=True)
+
+    sec = _pg_secoes(agente["codigo"])
+    if sec:
+        with st.expander(f"🧭 O que cada ferramenta do {agente['nome']} faz ({len(sec)})"):
+            st.markdown("\n".join(f"- **{t}**" + (f" — {d}" if d else "") for t, d in sec))
+    with st.expander("📈 Como acompanhar seu progresso"):
+        st.markdown("\n".join(f"- **{m['icone']} {m['nome']}:** {_PG_EXPLICA_TIPO.get(m['tipo'], '')}." for m in cfg["metricas"]))
+        st.markdown("- **🎯 Minhas metas:** defina aonde quer chegar e veja a barra encher.\n"
+                    "- **🔥 Constância:** cada dia com registro acende um quadradinho no calendário de 30 dias.\n"
+                    "- **🏅 Conquistas:** acendem sozinhas quando você chega lá.\n"
+                    "- **🤖 Analisar meu progresso:** a IA lê seus registros e diz o que está indo bem, o que melhorar e um desafio.")
+    with st.expander("📲 Como programar mensagens no WhatsApp"):
+        st.markdown("\n".join(f"{i}. **{a}** — {b}" for i, (a, b) in enumerate(_PG_PASSOS_MSG, 1)))
+    with st.expander("❓ Dúvidas comuns"):
+        for q, r in _PG_FAQ:
+            st.markdown(f"**{q}**  \n{r}")
+    if not banco.remoto and not st.session_state.get("_pg_demo"):
+        _pg_kit_dono("_tut")
+
+    _pg_h("💬 Pergunte qualquer coisa")
+    chave = f"pg_chat_{aid}"
+    hist = st.session_state.setdefault(chave, [])
+    rapidas = ["Por onde eu começo?", "Como programo uma mensagem?", "Como registro meu progresso?", "O que cada aba faz?"]
+    escolha = st.pills("Perguntas rápidas", rapidas, key=f"pg_rap_{aid}_{len(hist)}", label_visibility="collapsed")
+    with st.container(height=420, border=True, key=f"pg_chatbox_{aid}"):
+        if not hist:
+            with st.chat_message("assistant", avatar="🤖"):
+                st.markdown(f"Oi, {(st.session_state.get('sa_usuario') or '').split(' ')[0] or 'tudo bem'}! 👋 Eu te ensino a usar "
+                            f"tudo do {agente['nome']}: as ferramentas, o acompanhamento do progresso e as mensagens no WhatsApp. "
+                            "Pergunte do seu jeito!")
+        for msg in hist:
+            with st.chat_message(msg["role"], avatar="🙂" if msg["role"] == "user" else "🤖"):
+                st.markdown(msg["content"])
+    pergunta = st.chat_input("Escreva sua dúvida…", key=f"pg_chatin_{aid}") or escolha
+    if pergunta:
+        hist.append({"role": "user", "content": pergunta})
+        with st.spinner("A IA está respondendo…"):
+            hist.append({"role": "assistant", "content": _pg_chat_responder(agente, cfg, hist)})
+        st.rerun()
+    if hist and st.button("🗑️ Limpar conversa", key=f"pg_limpa_{aid}"):
+        st.session_state[chave] = []
+        st.rerun()
+
+
 def _pg_moldura(agente):
     """Desenha o agente do piloto com as abas Agente / Meu progresso / Mensagens."""
     cfg = SA_PILOTO[agente["id"]]
@@ -23185,7 +23538,8 @@ def _pg_moldura(agente):
     _pg_css(cfg["cor"], cfg["clara"])
     with st.container(key="sa_shell"):
         _pg_cabecalho(agente, cfg, banco, dados, sum(1 for p in progs if p.get("ativo")))
-        t_ag, t_pg, t_msg = st.tabs([f"{agente['emoji']} {agente['nome']}", "📈 Meu progresso", "📲 Mensagens"])
+        t_ag, t_pg, t_msg, t_tut = st.tabs([f"{agente['emoji']} {agente['nome']}", "📈 Meu progresso", "📲 Mensagens",
+                                            "🎓 Tutorial e ajuda"])
         # progresso e mensagens primeiro: se o agente parar a página (st.stop), estas abas já estão desenhadas
         with t_pg:
             with st.container(key="pg_area"):
@@ -23193,6 +23547,9 @@ def _pg_moldura(agente):
         with t_msg:
             with st.container(key="msg_area"):
                 _pg_aba_mensagens(agente, cfg, banco, dados, progs)
+        with t_tut:
+            with st.container(key="tut_area"):
+                _pg_aba_tutorial(agente, cfg, banco)
         with t_ag:
             _executar_agente(agente)
 
@@ -23307,7 +23664,6 @@ elif st.session_state.sa_etapa == "Hub":
                     <span class="hub-emoji">{agente['emoji']}</span>
                     <div class="hub-nome">{agente['nome']}</div>
                     <div class="hub-cat">{agente['categoria']}</div>
-                    {'<div class="hub-novo">✨ Progresso + WhatsApp</div>' if agente['id'] in SA_PILOTO else ''}
                 </div>
                 """, unsafe_allow_html=True)
                 if st.button("▶ Abrir", key=f"sa_hub_{agente['id']}", use_container_width=True):
