@@ -22800,6 +22800,7 @@ def _pg_css(cor, clara):
         background:{cor} !important; border:1px solid {cor} !important; box-shadow:0 6px 16px {cor}40 !important; }}
     .stApp .st-key-pg_area .stButton>button[kind="primary"] p, .stApp .st-key-msg_area .stButton>button[kind="primary"] p,
     .stApp .st-key-pg_area [data-testid="stFormSubmitButton"] button p, .stApp .st-key-msg_area [data-testid="stFormSubmitButton"] button p {{ color:#fff !important; }}
+    .stApp .st-key-msg_area .stButton>button:disabled {{ opacity:.45 !important; cursor:not-allowed !important; box-shadow:none !important; }}
     .stApp .st-key-msg_area [data-testid="stMultiSelect"] [data-tag] {{ background-color:{cor} !important; }}
     .stApp .st-key-msg_area [data-testid="stMultiSelect"] [data-tag] span, .stApp .st-key-msg_area [data-testid="stMultiSelect"] [data-tag] button {{ color:#fff !important; }}
     .stApp .st-key-msg_area button[data-variant][aria-checked="true"], .stApp .st-key-msg_area button[data-variant][aria-pressed="true"], .stApp .st-key-tut_area button[data-variant]:hover,
@@ -22926,8 +22927,7 @@ def _pg_aba_progresso(agente, cfg, banco, dados):
     aid = agente["id"]
     cor = cfg["cor"]
     if not banco.remoto and not st.session_state.get("_pg_demo"):
-        st.markdown('<div class="pg-aviso">🧪 Modo teste: o banco de dados ainda não foi ligado, então seus registros ficam '
-                    'só enquanto esta página estiver aberta.</div>', unsafe_allow_html=True)
+        _pg_progresso_arquivo()
     elif banco.erro:
         st.warning("Não consegui falar com o banco de dados agora. Tente de novo em instantes.")
 
@@ -23189,6 +23189,446 @@ def _pg_kit_dono(suf=""):
         c.download_button("🚫 Fluxo do SAIR (n8n)", _PG_N8N_SAIR, "n8n_responder_sair.json", "application/json", use_container_width=True, key="pg_kit_n2" + suf)
 
 
+
+# ══════════════════════════════════════════════════════════════════════════
+# MODO CLIENTE: tudo fica com a própria pessoa
+#  • progresso: guardado na sessão e num arquivo que ela baixa e carrega
+#  • mensagens: saem do n8n e da Evolution API dela (o app cria a automação lá)
+#  • chaves: só na sessão do Streamlit, nunca em arquivo
+# ══════════════════════════════════════════════════════════════════════════
+_PG_WF_PREFIXO = "Super Agente · "
+
+
+def _pg_url(u):
+    u = (u or "").strip()
+    if not u:
+        return ""
+    if not re.match(r"^https?://", u):
+        u = "https://" + u
+    from urllib.parse import urlparse as _up
+    p = _up(u)
+    return f"{p.scheme}://{p.netloc}"
+
+
+def _pg_n8n(metodo, caminho, corpo=None, params=None):
+    import requests as _rq
+    w = st.session_state.get("_pg_wpp", {})
+    base, chave = _pg_url(w.get("n8n_url")), (w.get("n8n_key") or "").strip()
+    if not base or not chave:
+        raise RuntimeError("Conecte o seu n8n primeiro, no quadro lá em cima.")
+    try:
+        r = _rq.request(metodo, f"{base}/api/v1{caminho}", json=corpo, params=params, timeout=30,
+                        headers={"X-N8N-API-KEY": chave, "Accept": "application/json"})
+    except _rq.RequestException:
+        raise RuntimeError("Não consegui falar com o seu n8n. Confira se o endereço está certo (termina com .up.railway.app) "
+                           "e se o n8n está ligado.")
+    if r.status_code == 401:
+        raise RuntimeError("O n8n recusou a chave da API. Crie uma nova em Settings → n8n API e cole de novo.")
+    if r.status_code == 403:
+        raise RuntimeError("Sua chave da API do n8n não tem permissão. Crie a chave sem limitar as permissões.")
+    if r.status_code in (502, 503, 504):
+        raise RuntimeError("O n8n está ligando ou reiniciando. Espere 1 minuto e tente de novo.")
+    if r.status_code >= 400:
+        try:
+            msg = r.json().get("message") or r.text[:200]
+        except ValueError:
+            msg = r.text[:200]
+        raise RuntimeError(f"O n8n respondeu com erro ({r.status_code}): {msg}")
+    try:
+        return r.json() if r.content else {}
+    except ValueError:
+        raise RuntimeError("O endereço respondeu, mas não parece ser um n8n. Confira o endereço.")
+
+
+def _pg_evo_estado(w):
+    import requests as _rq
+    try:
+        r = _rq.get(f"{_pg_url(w.get('evo_url'))}/instance/connectionState/{w.get('inst')}",
+                    headers={"apikey": (w.get("evo_key") or "").strip()}, timeout=20)
+    except _rq.RequestException:
+        return None, "Não consegui falar com a sua Evolution API. Confira o endereço."
+    if r.status_code in (401, 403):
+        return None, "A Evolution recusou a chave (apikey). Confira a chave AUTHENTICATION_API_KEY."
+    if r.status_code == 404:
+        return None, "Não achei essa instância na Evolution. Confira o nome da instância (no n8n Fácil é “principal”)."
+    if r.status_code >= 400:
+        return None, f"A Evolution respondeu com erro ({r.status_code})."
+    try:
+        return ((r.json().get("instance") or {}).get("state")) or "desconhecido", ""
+    except ValueError:
+        return None, "O endereço respondeu, mas não parece ser uma Evolution API."
+
+
+def _pg_wf_js(msgs, meta):
+    return (
+        "// SUPERAGENTE_META:" + _pg_json.dumps(meta, ensure_ascii=True) + "\n"
+        "// Mensagens preparadas pela IA no Super Agente. Sai uma por vez, na ordem.\n"
+        "const MENSAGENS = " + _pg_json.dumps(msgs, ensure_ascii=False) + ";\n"
+        "const sd = $getWorkflowStaticData('global');\n"
+        "const i = sd.i || 0;\n"
+        "if (i >= MENSAGENS.length) {\n"
+        "  if (sd.avisou) { return []; }\n"
+        "  sd.avisou = true;\n"
+        "  return [{ json: { texto: 'Suas mensagens de \"' + " + _pg_json.dumps(meta.get("nome", "")) + " + '\" acabaram. "
+        "Abra o Super Agente e clique em ♻️ +14 para preparar mais. 💚' } }];\n"
+        "}\n"
+        "sd.i = i + 1;\n"
+        "sd.avisou = false;\n"
+        "return [{ json: { texto: MENSAGENS[i] } }];\n"
+    )
+
+
+def _pg_wf_ler(wf):
+    """Lê de volta a programação guardada num workflow do n8n."""
+    code = next((n for n in wf.get("nodes", []) if n.get("type") == "n8n-nodes-base.code"), None)
+    js = ((code or {}).get("parameters") or {}).get("jsCode", "")
+    meta, msgs = {}, []
+    m = re.search(r"// SUPERAGENTE_META:(\{.*\})", js)
+    if m:
+        try:
+            meta = _pg_json.loads(m.group(1))
+        except ValueError:
+            pass
+    m = re.search(r"const MENSAGENS = (\[.*?\]);\n", js, flags=re.S)
+    if m:
+        try:
+            msgs = _pg_json.loads(m.group(1))
+        except ValueError:
+            pass
+    i = int((((wf.get("staticData") or {}).get("global") or {}).get("i")) or 0)
+    return meta, msgs, i
+
+
+def _pg_wf_montar(agente, meta, msgs, w):
+    h, mi = int(meta["hora"][:2]), int(meta["hora"][3:5])
+    if meta["frequencia"] == "intervalo":
+        regra = {"field": "days", "daysInterval": int(meta.get("intervalo") or 2), "triggerAtHour": h, "triggerAtMinute": mi}
+    else:
+        dow = "*" if meta["frequencia"] == "diaria" else ",".join(str(d) for d in sorted(meta.get("dias") or []))
+        regra = {"field": "cronExpression", "expression": f"{mi} {h} * * {dow}"}
+    numero = re.sub(r"\D", "", w.get("numero", ""))
+    return {
+        "name": f"{_PG_WF_PREFIXO}{agente['nome']} · {meta['nome']}",
+        "nodes": [
+            {"parameters": {"rule": {"interval": [regra]}}, "name": "⏰ Horário", "type": "n8n-nodes-base.scheduleTrigger",
+             "typeVersion": 1.2, "position": [0, 0]},
+            {"parameters": {"jsCode": _pg_wf_js(msgs, meta)}, "name": "📝 Próxima mensagem", "type": "n8n-nodes-base.code",
+             "typeVersion": 2, "position": [260, 0]},
+            {"parameters": {"method": "POST", "url": f"{_pg_url(w.get('evo_url'))}/message/sendText/{w.get('inst')}",
+                            "sendHeaders": True, "headerParameters": {"parameters": [{"name": "apikey", "value": (w.get("evo_key") or "").strip()}]},
+                            "sendBody": True, "specifyBody": "json",
+                            "jsonBody": "={{ JSON.stringify({ number: '" + numero + "', text: $json.texto }) }}", "options": {}},
+             "name": "📲 Enviar no WhatsApp", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [520, 0]},
+        ],
+        "connections": {"⏰ Horário": {"main": [[{"node": "📝 Próxima mensagem", "type": "main", "index": 0}]]},
+                        "📝 Próxima mensagem": {"main": [[{"node": "📲 Enviar no WhatsApp", "type": "main", "index": 0}]]}},
+        "settings": {"executionOrder": "v1", "timezone": "America/Sao_Paulo"},
+    }
+
+
+def _pg_wf_listar(agente):
+    pref = f"{_PG_WF_PREFIXO}{agente['nome']} · "
+    out, cursor = [], None
+    for _ in range(10):
+        d = _pg_n8n("GET", "/workflows", params={"limit": 250, **({"cursor": cursor} if cursor else {})})
+        for wf in d.get("data", []):
+            if str(wf.get("name", "")).startswith(pref):
+                out.append(wf)
+        cursor = d.get("nextCursor")
+        if not cursor:
+            break
+    progs = []
+    for wf in out:
+        if "nodes" not in wf:
+            wf = _pg_n8n("GET", f"/workflows/{wf['id']}")
+        meta, msgs, i = _pg_wf_ler(wf)
+        if not meta:
+            continue
+        progs.append({"id": wf["id"], "ativo": bool(wf.get("active")), "restantes": max(len(msgs) - i, 0), "msgs": msgs, "i": i, **meta})
+    return sorted(progs, key=lambda p: str(p["id"]), reverse=True)
+
+
+def _pg_progresso_arquivo():
+    """Barra para guardar e carregar o progresso no computador (modo cliente)."""
+    mem = st.session_state.setdefault("_pg_mem", {"usuario": {}, "progresso": [], "metas": {}, "programas": [], "fila": [], "envios": [], "n": 0})
+    with st.container(border=True, key="pg_arquivo"):
+        a, b = st.columns([1.2, 1])
+        with a:
+            _pg_h("💾 Seu progresso fica com você")
+            st.caption("Os registros ficam nesta página enquanto ela estiver aberta. Antes de sair, baixe o arquivo; "
+                       "na próxima visita, carregue-o aqui e tudo volta (vale para todos os agentes).")
+            dados = {"app": "super_agente", "versao": 1, "salvo_em": _pg_dt.now(_PG_FUSO).isoformat(),
+                     "nome": st.session_state.get("sa_usuario", ""), "progresso": mem["progresso"], "metas": mem["metas"]}
+            st.download_button("💾 Baixar meu progresso", _pg_json.dumps(dados, ensure_ascii=False, indent=1),
+                               f"meu_progresso_super_agente_{_pg_hoje():%Y-%m-%d}.json", "application/json",
+                               use_container_width=True, key="pg_baixar_arquivo")
+        with b:
+            arq = st.file_uploader("📂 Carregar meu progresso", type=["json"], key="pg_carregar_arquivo")
+            if arq is not None and st.session_state.get("_pg_arquivo_lido") != getattr(arq, "file_id", arq.name):
+                try:
+                    d = _pg_json.loads(arq.getvalue().decode("utf-8"))
+                    if d.get("app") != "super_agente":
+                        raise ValueError
+                    mem["progresso"] = [r for r in d.get("progresso", []) if isinstance(r, dict) and "metrica" in r]
+                    mem["metas"] = {k: v for k, v in (d.get("metas") or {}).items() if isinstance(v, dict)}
+                    mem["n"] = max([int(r.get("id", 0)) for r in mem["progresso"]] + [0]) + 1
+                    st.session_state["_pg_arquivo_lido"] = getattr(arq, "file_id", arq.name)
+                    st.toast(f"📂 Progresso carregado: {len(mem['progresso'])} registros!")
+                    st.rerun()
+                except Exception:
+                    st.error("Este arquivo não é um progresso do Super Agente.")
+
+
+def _pg_aba_mensagens_cliente(agente, cfg, dados):
+    aid = agente["id"]
+    nome = st.session_state.get("sa_usuario", "") or ""
+    demo = bool(st.session_state.get("_pg_demo"))
+    w = st.session_state.setdefault("_pg_wpp", {})
+    conectado = demo or bool(w.get("ok"))
+
+    with st.container(border=True, key=f"msg_cfg_{aid}"):
+        if conectado and not st.session_state.get(f"msg_trocar_{aid}"):
+            a, b = st.columns([4, 1.4])
+            num = re.sub(r"\D", "", w.get("numero", "")) or "5511900000000"
+            with a:
+                _pg_h("📱 Seu WhatsApp automático está conectado")
+                st.markdown(f"As mensagens saem do **seu n8n**, pela **sua Evolution**, para o número "
+                            f"+{num[:2]} ({num[2:4]}) {num[4:-4]}-{num[-4:]}.")
+            if b.button("Alterar conexão", key=f"msg_troca_{aid}", use_container_width=True):
+                st.session_state[f"msg_trocar_{aid}"] = True
+                st.rerun()
+            if st.button("📨 Enviar mensagem de teste", key=f"msg_teste_{aid}"):
+                import requests as _rq
+                try:
+                    r = _rq.post(f"{_pg_url(w.get('evo_url'))}/message/sendText/{w.get('inst')}",
+                                 headers={"apikey": (w.get("evo_key") or "").strip()}, timeout=30,
+                                 json={"number": num, "text": f"✅ Teste do Super Agente ({agente['nome']}): seu WhatsApp automático está funcionando! 🎉"})
+                    if r.status_code < 300:
+                        st.success("📨 Mensagem de teste enviada! Confira seu WhatsApp.")
+                    else:
+                        st.error(f"A Evolution não conseguiu enviar (código {r.status_code}). Confira se o WhatsApp da ponte está conectado.")
+                except _rq.RequestException:
+                    st.error("Não consegui falar com a sua Evolution agora. Tente de novo.")
+        else:
+            _pg_h("🔌 Conecte seu WhatsApp automático")
+            st.info("🆕 **Nunca usou n8n?** Sem problema: na aba **🎓 Tutorial e ajuda** tem o passo a passo **do zero**, "
+                    "da criação da conta até a primeira mensagem chegar.")
+            st.markdown("As mensagens saem do **seu próprio n8n** e da **sua própria Evolution API** (a ponte do WhatsApp). "
+                        "Ainda não tem? O **n8n Fácil** do Meus Agentes IA instala os dois para você. "
+                        "O passo a passo de onde achar cada dado está na aba **🎓 Tutorial e ajuda**.")
+            with st.form(f"msg_fcfg_{aid}", border=False):
+                c1, c2 = st.columns(2)
+                n8n_url = c1.text_input("Endereço do seu n8n", value=w.get("n8n_url", ""), placeholder="https://seu-n8n.up.railway.app",
+                                        key=f"msg_n8nurl_{aid}")
+                n8n_key = c2.text_input("Chave da API do n8n", value=w.get("n8n_key", ""), type="password", key=f"msg_n8nkey_{aid}",
+                                        autocomplete="new-password")
+                evo_url = c1.text_input("Endereço da sua Evolution API", value=w.get("evo_url", ""),
+                                        placeholder="https://sua-evolution.up.railway.app", key=f"msg_evourl_{aid}")
+                evo_key = c2.text_input("Chave da Evolution (apikey)", value=w.get("evo_key", ""), type="password",
+                                        key=f"msg_evokey_{aid}", autocomplete="new-password")
+                inst = c1.text_input("Nome da instância do WhatsApp", value=w.get("inst", "principal"), key=f"msg_inst_{aid}")
+                numero = c2.text_input("Número que vai receber (com DDD)", value=w.get("numero", "")[2:] if w.get("numero") else "",
+                                       placeholder="11 98765-4321", key=f"msg_num_{aid}")
+                if st.form_submit_button("🔌 Conectar e testar", use_container_width=True):
+                    tel = _pg_tel_ok(numero)
+                    novo = {"n8n_url": _pg_url(n8n_url), "n8n_key": n8n_key.strip(), "evo_url": _pg_url(evo_url),
+                            "evo_key": evo_key.strip(), "inst": inst.strip(), "numero": tel or ""}
+                    if not all([novo["n8n_url"], novo["n8n_key"], novo["evo_url"], novo["evo_key"], novo["inst"]]):
+                        st.warning("Preencha todos os campos.")
+                    elif not tel:
+                        st.warning("Número inválido. Use o DDD + número, ex.: 11 98765-4321.")
+                    else:
+                        st.session_state["_pg_wpp"] = dict(novo, ok=False)
+                        try:
+                            with st.spinner("Testando o seu n8n..."):
+                                _pg_n8n("GET", "/workflows", params={"limit": 1})
+                            with st.spinner("Testando a sua Evolution..."):
+                                estado, err = _pg_evo_estado(novo)
+                            if err:
+                                st.error(err)
+                            elif estado != "open":
+                                st.warning(f"A Evolution respondeu, mas o WhatsApp da instância “{novo['inst']}” não está conectado "
+                                           f"(estado: {estado}). Conecte o WhatsApp lendo o QR Code e tente de novo.")
+                            else:
+                                st.session_state["_pg_wpp"]["ok"] = True
+                                st.session_state.pop(f"msg_trocar_{aid}", None)
+                                st.session_state.pop(f"_pg_progs_{aid}", None)
+                                st.toast("✅ Tudo conectado!")
+                                st.rerun()
+                        except RuntimeError as e:
+                            st.error(str(e))
+            st.caption("🔒 Suas chaves ficam só nesta sessão e não são gravadas em nenhum arquivo. Na próxima visita, conecte de novo "
+                       "para ver e mudar suas programações — as que já estão ativas continuam funcionando no seu n8n.")
+
+    _pg_h("✨ Nova programação")
+    c1, c2 = st.columns([1.25, 1])
+    with c1:
+        tipos = st.multiselect("Que tipo de mensagem você quer receber?", cfg["msg_tipos"] + ["🔥 Motivação do dia"],
+                               default=cfg["msg_tipos"][:2], key=f"msg_tipos_{aid}")
+        freq_lbl = st.segmented_control("Com que frequência?", ["Todo dia", "Dias da semana", "A cada X dias"],
+                                        default="Todo dia", key=f"msg_freq_{aid}") or "Todo dia"
+        freq = {"Todo dia": "diaria", "Dias da semana": "dias", "A cada X dias": "intervalo"}[freq_lbl]
+        dias, intervalo = [], 1
+        if freq == "dias":
+            esc = st.pills("Quais dias?", _PG_DIAS, selection_mode="multi", default=["Seg", "Qua", "Sex"], key=f"msg_dias_{aid}") or []
+            dias = [_PG_DIAS.index(x) for x in esc]
+        elif freq == "intervalo":
+            intervalo = st.number_input("A cada quantos dias?", min_value=2, max_value=30, value=3, key=f"msg_int_{aid}")
+        a, b = st.columns(2)
+        hora = a.time_input("Horário", value=_pg_time(9, 0), step=900, key=f"msg_hora_{aid}")
+        tom = b.selectbox("Tom", _PG_TONS, key=f"msg_tom_{aid}")
+        qtd = st.segmented_control("Quantas mensagens preparar agora?", [7, 14, 21, 30], default=14, key=f"msg_qtd_{aid}") or 14
+        proximo = _pg_calc_proximo(freq, dias, intervalo, hora)
+        st.caption(f"📅 Primeiro envio: **{_pg_quando(proximo)}**" if proximo else "Escolha pelo menos um dia da semana.")
+    with c2:
+        amostra = st.session_state.get(f"msg_amostra_{aid}") or [
+            f"Oi, {nome.split(' ')[0] if nome else 'tudo bem'}! 👋 Aqui é o seu {agente['nome']}.",
+            "Clique em “Ver exemplo” para a IA escrever uma mensagem do jeito que você escolheu."]
+        st.markdown(_pg_zap(amostra, hora.strftime("%H:%M")), unsafe_allow_html=True)
+        if st.button("👀 Ver exemplo", key=f"msg_ex_{aid}", use_container_width=True):
+            if not tipos:
+                st.warning("Escolha pelo menos um tipo de mensagem.")
+            else:
+                with st.spinner("Escrevendo um exemplo..."):
+                    ms, err = _pg_gerar_mensagens(agente, cfg, dados, tipos, tom, 2, nome)
+                if ms:
+                    st.session_state[f"msg_amostra_{aid}"] = ms
+                    st.rerun()
+                else:
+                    st.warning(err)
+
+    progs = []
+    erro_lista = ""
+    if demo:
+        mem = st.session_state.get("_pg_mem", {})
+        for p in mem.get("programas", []):
+            if p.get("agente") == aid:
+                fila = [f["texto"] for f in mem.get("fila", []) if f["programa_id"] == p["id"]]
+                progs.append(dict(p, msgs=fila, i=0, restantes=len(fila)))
+    elif conectado:
+        chave_cache = f"_pg_progs_{aid}"
+        if chave_cache not in st.session_state:
+            try:
+                st.session_state[chave_cache] = _pg_wf_listar(agente)
+            except RuntimeError as e:
+                erro_lista = str(e)
+                st.session_state[chave_cache] = []
+        progs = st.session_state[chave_cache]
+
+    if st.button("🚀 Ativar programação", key=f"msg_ativar_{aid}", use_container_width=True, type="primary",
+                 disabled=not (tipos and proximo and conectado)):
+        hhmm = hora.strftime("%H:%M")
+        igual = next((p for p in progs if p.get("ativo") and sorted(p.get("tipos") or []) == sorted(tipos)
+                      and p.get("frequencia") == freq and str(p.get("hora", ""))[:5] == hhmm
+                      and sorted(p.get("dias") or []) == sorted(dias)), None)
+        if igual:
+            st.warning("Você já tem uma programação igual ativa. Use ♻️ +14 nela para preparar mais mensagens.")
+        else:
+            with st.spinner(f"A IA está preparando {qtd} mensagens para você..."):
+                ms, err = _pg_gerar_mensagens(agente, cfg, dados, tipos, tom, qtd, nome)
+            if not ms:
+                st.warning(err)
+            else:
+                nome_prog = tipos[0].split(" ", 1)[-1] + (f" + {len(tipos) - 1}" if len(tipos) > 1 else "")
+                meta = {"nome": nome_prog, "tipos": tipos, "tom": tom, "frequencia": freq, "dias": dias,
+                        "intervalo": int(intervalo), "hora": hhmm}
+                try:
+                    with st.spinner("Criando a automação no seu n8n..."):
+                        wf = _pg_n8n("POST", "/workflows", corpo=_pg_wf_montar(agente, meta, ms, st.session_state["_pg_wpp"]))
+                        _pg_n8n("POST", f"/workflows/{wf['id']}/activate")
+                    st.session_state.pop(f"_pg_progs_{aid}", None)
+                    st.session_state.pop(f"msg_amostra_{aid}", None)
+                    st.toast(f"🚀 Programação ativada no seu n8n! Primeiro envio {_pg_quando(proximo)}.")
+                    st.rerun()
+                except RuntimeError as e:
+                    st.error(str(e))
+    if not conectado:
+        st.caption("🔌 Para ativar, primeiro conecte seu n8n e sua Evolution no quadro lá em cima.")
+
+    if erro_lista:
+        st.warning(f"Não consegui ler suas programações agora: {erro_lista}")
+    if progs:
+        a, b = st.columns([4, 1.3])
+        with a:
+            _pg_h("📋 Suas programações")
+        if not demo and b.button("🔄 Atualizar", key=f"msg_atual_{aid}", use_container_width=True):
+            st.session_state.pop(f"_pg_progs_{aid}", None)
+            st.rerun()
+        for p in progs:
+            on = p.get("ativo")
+            hh = _pg_time.fromisoformat(str(p["hora"])[:5])
+            nx = _pg_calc_proximo(p["frequencia"], p.get("dias") or [], p.get("intervalo") or 1, hh) if on else None
+            if not on:
+                situacao = "Pausada"
+            elif not p.get("restantes"):
+                situacao = "⚠️ As mensagens prontas acabaram. Clique em ♻️ +14."
+            else:
+                situacao = "Próximo envio: <b>" + _pg_quando(nx) + "</b>" if nx else "Sem próximo envio"
+            st.markdown(f"""<div class="pg-prog{'' if on else ' off'}"><div class="n">{'🟢' if on else '⏸️'} {html.escape(p['nome'])}</div>
+              <div class="s">{_pg_freq_texto(p)} · {html.escape(p.get('tom') or '')} · {p.get('restantes', 0)} mensagens prontas</div>
+              <div class="s">{situacao}</div></div>""", unsafe_allow_html=True)
+            c_a, c_b, c_c, c_d = st.columns(4)
+            if c_a.button("⏸️ Pausar" if on else "▶️ Retomar", key=f"msg_pa_{aid}_{p['id']}", use_container_width=True):
+                try:
+                    _pg_n8n("POST", f"/workflows/{p['id']}/{'deactivate' if on else 'activate'}")
+                    st.session_state.pop(f"_pg_progs_{aid}", None)
+                    st.rerun()
+                except RuntimeError as e:
+                    st.error(str(e))
+            if c_b.button("👀 Próximas", key=f"msg_ve_{aid}_{p['id']}", use_container_width=True):
+                st.session_state[f"msg_ver_{aid}"] = None if st.session_state.get(f"msg_ver_{aid}") == p["id"] else p["id"]
+                st.rerun()
+            if c_c.button("♻️ +14", key=f"msg_mais_{aid}_{p['id']}", use_container_width=True, help="Preparar mais 14 mensagens"):
+                with st.spinner("Preparando mais mensagens..."):
+                    ms, err = _pg_gerar_mensagens(agente, cfg, dados, p.get("tipos") or cfg["msg_tipos"][:1],
+                                                  p.get("tom") or _PG_TONS[0], 14, nome)
+                if not ms:
+                    st.warning(err)
+                else:
+                    try:
+                        wf = _pg_n8n("GET", f"/workflows/{p['id']}")
+                        meta, msgs, _i = _pg_wf_ler(wf)
+                        # só as que ainda não saíram + as novas; o contador volta a zero
+                        novo = _pg_wf_montar(agente, meta, msgs[_i:] + ms, st.session_state["_pg_wpp"])
+                        novo["name"] = wf.get("name", novo["name"])
+                        novo["staticData"] = {"global": {"i": 0, "avisou": False}}
+                        _pg_n8n("PUT", f"/workflows/{p['id']}", corpo=novo)
+                        if not on:
+                            _pg_n8n("POST", f"/workflows/{p['id']}/activate")
+                        st.session_state.pop(f"_pg_progs_{aid}", None)
+                        st.toast("♻️ Mais 14 mensagens prontas!")
+                        st.rerun()
+                    except RuntimeError as e:
+                        st.error(str(e))
+            if c_d.button("🗑️ Apagar", key=f"msg_ap_{aid}_{p['id']}", use_container_width=True):
+                try:
+                    _pg_n8n("DELETE", f"/workflows/{p['id']}")
+                    st.session_state.pop(f"_pg_progs_{aid}", None)
+                    st.rerun()
+                except RuntimeError as e:
+                    st.error(str(e))
+            if st.session_state.get(f"msg_ver_{aid}") == p["id"]:
+                prox = (p.get("msgs") or [])[p.get("i", 0):p.get("i", 0) + 3]
+                st.markdown(_pg_zap(prox or ["(sem mensagens prontas)"], str(p["hora"])[:5]), unsafe_allow_html=True)
+        if not demo:
+            with st.expander("📬 Últimos envios"):
+                linhas = []
+                for p in progs[:5]:
+                    try:
+                        ex = _pg_n8n("GET", "/executions", params={"workflowId": p["id"], "limit": 5}).get("data", [])
+                    except RuntimeError:
+                        ex = []
+                    for e in ex:
+                        sts = {"success": "✅", "error": "⚠️", "crashed": "⚠️", "running": "⏳", "waiting": "⏳"}.get(e.get("status"), "•")
+                        linhas.append((str(e.get("startedAt") or ""), f"{sts} {_pg_quando(e.get('startedAt'))} — {html.escape(p['nome'])}"))
+                for _, l in sorted(linhas, reverse=True)[:12]:
+                    st.markdown(l, unsafe_allow_html=True)
+                if not linhas:
+                    st.caption("Ainda não saiu nenhuma mensagem.")
+    elif conectado and not demo and not erro_lista:
+        st.caption("Você ainda não tem programações neste agente.")
+
+
 def _pg_aba_mensagens(agente, cfg, banco, dados, progs):
     aid = agente["id"]
     nome = st.session_state.get("sa_usuario", "") or ""
@@ -23268,12 +23708,14 @@ def _pg_aba_mensagens(agente, cfg, banco, dados, progs):
                 else:
                     st.warning(err)
 
+    teste = not banco.remoto and not st.session_state.get("_pg_demo")
     if st.button("🚀 Ativar programação", key=f"msg_ativar_{aid}", use_container_width=True, type="primary",
-                 disabled=not (tipos and proximo)):
-        if not banco.remoto and not st.session_state.get("_pg_demo"):
-            st.info("🧪 Modo teste: a programação foi montada, mas só passa a valer quando o banco de dados for ligado.")
-        if not ativo_tel and banco.remoto:
-            st.warning("Primeiro salve seu número de WhatsApp aqui em cima.")
+                 disabled=not (tipos and proximo and ativo_tel)):
+        igual = next((p for p in progs if p.get("ativo") and sorted(p.get("tipos") or []) == sorted(tipos)
+                      and p.get("frequencia") == freq and str(p.get("hora", ""))[:5] == hora.strftime("%H:%M")
+                      and sorted(p.get("dias") or []) == sorted(dias)), None)
+        if igual:
+            st.warning("Você já tem uma programação igual ativa. Use ♻️ +14 nela para preparar mais mensagens.")
         else:
             with st.spinner(f"A IA está preparando {qtd} mensagens para você..."):
                 ms, err = _pg_gerar_mensagens(agente, cfg, dados, tipos, tom, qtd, nome)
@@ -23286,20 +23728,31 @@ def _pg_aba_mensagens(agente, cfg, banco, dados, progs):
                                             "ativo": True, "proximo_envio": proximo.isoformat()}, ms)
                 if pid:
                     st.session_state.pop(f"msg_amostra_{aid}", None)
-                    st.toast(f"🚀 Programação ativada! Primeiro envio {_pg_quando(proximo)}.")
+                    st.toast("🧪 Programação montada (modo teste: ainda não envia)." if teste
+                             else f"🚀 Programação ativada! Primeiro envio {_pg_quando(proximo)}.")
                     st.rerun()
                 else:
                     st.error("Não consegui salvar a programação. Tente de novo.")
-    if banco.remoto and not ativo_tel:
-        st.caption("Para ativar, salve seu número de WhatsApp no quadro lá em cima.")
+    if not ativo_tel:
+        st.caption("📱 Para ativar, primeiro salve seu número de WhatsApp no quadro lá em cima.")
 
     if progs:
         _pg_h("📋 Suas programações")
         for p in progs:
             on = p.get("ativo")
+            if not on:
+                situacao = "Pausada"
+            elif teste:
+                situacao = "🧪 Modo teste: esta programação ainda não envia mensagens."
+            elif not ativo_tel:
+                situacao = "⚠️ Sem número de WhatsApp salvo: nada será enviado."
+            elif p.get("proximo_envio"):
+                situacao = "Próximo envio: <b>" + _pg_quando(p.get("proximo_envio")) + "</b>"
+            else:
+                situacao = "Sem próximo envio"
             st.markdown(f"""<div class="pg-prog{'' if on else ' off'}"><div class="n">{'🟢' if on else '⏸️'} {html.escape(p['nome'])}</div>
               <div class="s">{_pg_freq_texto(p)} · {html.escape(p.get('tom') or '')} · {p.get('restantes', 0)} mensagens prontas</div>
-              <div class="s">{'Próximo envio: <b>' + _pg_quando(p.get('proximo_envio')) + '</b>' if on and p.get('proximo_envio') else 'Pausada'}</div></div>""",
+              <div class="s">{situacao}</div></div>""",
                         unsafe_allow_html=True)
             a, b, c, d = st.columns(4)
             if a.button("⏸️ Pausar" if on else "▶️ Retomar", key=f"msg_pa_{aid}_{p['id']}", use_container_width=True):
@@ -23419,6 +23872,121 @@ _PG_FAQ = [
      "Quando as mensagens prontas acabam, você recebe um aviso e a programação pausa. Clique em ♻️ +14 para preparar mais e ela volta sozinha."),
 ]
 
+
+_PG_PASSOS_MSG_CLIENTE = [
+    ("Tenha o seu n8n e a sua Evolution", "São os seus robôs: o n8n dispara no horário e a Evolution API manda no WhatsApp. "
+     "Se ainda não tem, o n8n Fácil do Meus Agentes IA instala os dois no seu Railway."),
+    ("Abra a aba 📲 Mensagens", "Fica logo abaixo do cabeçalho colorido deste agente."),
+    ("Conecte", "No quadro 🔌 Conecte seu WhatsApp automático, cole o endereço e a chave da API do seu n8n, o endereço e a chave da "
+     "sua Evolution, o nome da instância e o número que vai receber. Clique em 🔌 Conectar e testar."),
+    ("Escolha o tipo e quando", "Marque os tipos de mensagem, a frequência (todo dia, dias da semana ou a cada X dias), o horário e o tom."),
+    ("Veja um exemplo", "O botão 👀 Ver exemplo mostra no celular desenhado como a mensagem vai chegar."),
+    ("Ative", "Escolha quantas mensagens preparar (7 a 30) e clique em 🚀 Ativar programação. A IA escreve tudo e o app cria a "
+     "automação sozinho no seu n8n."),
+    ("Controle quando quiser", "Em 📋 Suas programações: ⏸️ pausar, 👀 ver as próximas, ♻️ preparar mais 14 e 🗑️ apagar. "
+     "Na próxima visita, conecte de novo para mexer nelas — elas continuam rodando no seu n8n."),
+]
+
+_PG_CONEXAO = [
+    ("Endereço do seu n8n", "É o endereço que você abre para entrar no n8n, terminando em .up.railway.app. "
+     "No Railway: clique no serviço do n8n → Settings → Networking → domínio."),
+    ("Chave da API do n8n", "Dentro do n8n: Settings (engrenagem, no canto de baixo à esquerda) → n8n API → Create an API key. "
+     "Dê um nome, não limite as permissões e copie a chave na hora (ela só aparece uma vez)."),
+    ("Endereço da Evolution API", "No Railway: clique no serviço da Evolution → Settings → Networking → domínio (termina em .up.railway.app). "
+     "Se instalou pelo n8n Fácil, é o endereço da “ponte do WhatsApp”."),
+    ("Chave da Evolution (apikey)", "No Railway: serviço da Evolution → Variables → valor de AUTHENTICATION_API_KEY."),
+    ("Nome da instância", "É o nome do WhatsApp conectado na Evolution. Quem instalou pelo n8n Fácil usa “principal”."),
+    ("Número que vai receber", "O seu WhatsApp com DDD. As mensagens saem do número conectado na Evolution para este número."),
+]
+
+_PG_FAQ_CLIENTE = [
+    ("Meus registros ficam salvos?",
+     "Eles ficam nesta página enquanto ela estiver aberta. Antes de sair, use 💾 Baixar meu progresso na aba 📈 Meu progresso; "
+     "na próxima visita, carregue o arquivo em 📂 Carregar meu progresso e tudo volta, em todos os agentes."),
+    ("Quem paga o quê?",
+     "Tudo é seu: a IA usa a sua chave Groq e as mensagens saem do seu n8n e da sua Evolution, no seu Railway."),
+    ("Minhas chaves ficam guardadas?",
+     "Não. As chaves do n8n e da Evolution ficam só enquanto a página estiver aberta e não vão para nenhum arquivo. "
+     "Na próxima visita, cole de novo para mexer nas programações."),
+    ("Se eu fechar a página, as mensagens param?",
+     "Não. Depois de ativada, a automação fica no seu n8n e continua mandando no horário, mesmo com o Super Agente fechado."),
+    ("A mensagem não chegou. E agora?",
+     "Confira no seu n8n se a automação “Super Agente · …” está ativa e veja as execuções. Confira também se o WhatsApp da "
+     "Evolution está conectado (lido o QR Code) e se o número que recebe está certo."),
+    ("As mensagens acabaram",
+     "Quando acabam, chega um aviso no WhatsApp. Clique em ♻️ +14 na programação para preparar mais."),
+]
+
+
+# Tutorial do zero, para quem nunca ouviu falar de n8n
+_PG_DO_ZERO = [
+    ("0️⃣ Entenda o que você vai montar (2 minutos de leitura)",
+     "Para o Super Agente mandar mensagens no seu WhatsApp sozinho, você vai precisar de **três peças**, todas suas:\n\n"
+     "- **Railway** — um “computador alugado na internet” que fica ligado 24 horas. O plano Hobby custa **US$ 5 por mês** "
+     "(cerca de R$ 30) e já inclui US$ 5 de uso.\n"
+     "- **n8n** — o “robô despertador”: no dia e horário que você escolher, ele acorda e manda a mensagem.\n"
+     "- **Evolution API** — a “ponte” que liga o robô ao WhatsApp, como o WhatsApp Web.\n\n"
+     "**Você vai precisar de:** um computador, um cartão de crédito que aceite compras em dólar e um celular com WhatsApp. "
+     "O mais recomendado é usar **um segundo número (outro chip)** na ponte e receber as mensagens no seu número de sempre.\n\n"
+     "⏱️ Leva uns **20 minutos**, uma vez só. Depois é só usar.\n\n"
+     "💡 **Atalho:** se você tem o **n8n Fácil** do Meus Agentes IA, ele instala o n8n e a ponte do WhatsApp para você. "
+     "Aí pule direto para a etapa 3."),
+    ("1️⃣ Crie sua conta no Railway",
+     "1. Entre em **railway.com** e clique em **Sign up** (ou **Login**). Pode entrar com sua conta Google ou GitHub.\n"
+     "2. Assine o plano **Hobby**: clique na sua foto (canto de cima) → **Account settings** → **Plans** → **Hobby** e cadastre o cartão.\n"
+     "3. Recomendado: em **Usage**, defina um **limite de gasto** (ex.: US$ 10) para nunca ter surpresa.\n\n"
+     "⚠️ O plano gratuito do Railway desliga os serviços quando ninguém usa. Para o robô mandar no horário, ele precisa do **Hobby**."),
+    ("2️⃣ Instale o n8n (o robô)",
+     "1. No Railway, clique em **New** (ou **+ New Project**) → **Deploy a template** (ou entre em **railway.com/deploy**).\n"
+     "2. Pesquise **n8n** e escolha um modelo bem avaliado, de preferência um que venha **com Postgres** (guarda tudo com segurança).\n"
+     "3. Clique em **Deploy** e espere todos os quadrinhos ficarem **verdes** (1 a 3 minutos).\n"
+     "4. Clique no quadrinho do **n8n** → **Settings** → **Networking**. Copie o endereço que termina em **.up.railway.app** "
+     "(se não tiver, clique em **Generate Domain**). 👉 **Este é o “Endereço do seu n8n”.**\n"
+     "5. Abra esse endereço no navegador e crie sua conta de dono do n8n (nome, e-mail e senha). Guarde essa senha."),
+    ("3️⃣ Crie a chave da API do n8n",
+     "1. Dentro do n8n, clique em **Settings** (engrenagem ⚙️, no canto de baixo à esquerda; em algumas versões fica no menu do seu nome).\n"
+     "2. Clique em **n8n API** → **Create an API key**.\n"
+     "3. Em **Label**, escreva *Super Agente*. Em **Expiration**, escolha **No expiration** (sem validade) ou o prazo mais longo.\n"
+     "4. Clique em **Save** e **copie a chave na hora** — ela só aparece uma vez. 👉 **Esta é a “Chave da API do n8n”.**\n\n"
+     "Não aparece **n8n API** em Settings? Confira se você está no seu n8n do Railway (e não no site n8n.io) e se entrou com a conta de dono."),
+    ("4️⃣ Instale a Evolution API (a ponte do WhatsApp)",
+     "1. No mesmo projeto do Railway, clique em **+ Create** (ou **New**) → **Template** e pesquise **Evolution API**.\n"
+     "2. Escolha um modelo que diga que tem o **manager** (o painel) — normalmente vem com Postgres e Redis. Clique em **Deploy**.\n"
+     "3. Espere ficar tudo **verde**. Clique no quadrinho da **Evolution API**:\n"
+     "   - em **Settings → Networking**, copie o endereço **.up.railway.app** 👉 **“Endereço da sua Evolution API”**;\n"
+     "   - em **Variables**, copie o valor de **AUTHENTICATION_API_KEY** 👉 **“Chave da Evolution (apikey)”**."),
+    ("5️⃣ Conecte o WhatsApp na ponte (QR Code)",
+     "1. No navegador, abra o endereço da Evolution com **/manager** no final. Ex.: *https://sua-evolution.up.railway.app/manager*\n"
+     "2. Quando pedir a chave (**API Key Global**), cole a **AUTHENTICATION_API_KEY**.\n"
+     "3. Crie uma instância (botão **+ Instance** ou **Criar instância**): nome **principal**, canal **Baileys**. "
+     "👉 **Este é o “Nome da instância”.**\n"
+     "4. Abra a instância e clique em **QR Code** (ou **Connect**).\n"
+     "5. No celular do número que vai **enviar**: WhatsApp → **Configurações** → **Aparelhos conectados** → **Conectar um aparelho** "
+     "→ aponte para o QR Code.\n"
+     "6. Pronto quando o status ficar **open** / **conectado**. Se o QR expirar, clique para gerar outro."),
+    ("6️⃣ Ligue tudo no Super Agente",
+     "1. Volte aqui e abra a aba **📲 Mensagens**.\n"
+     "2. No quadro **🔌 Conecte seu WhatsApp automático**, cole: endereço do n8n, chave da API do n8n, endereço da Evolution, "
+     "chave da Evolution, nome da instância (**principal**) e o **número que vai receber** (o seu, com DDD).\n"
+     "3. Clique em **🔌 Conectar e testar**. Se aparecer ✅, deu certo!\n"
+     "4. Clique em **📨 Enviar mensagem de teste** e confira se chegou no seu WhatsApp."),
+    ("7️⃣ Ative sua primeira programação",
+     "1. Em **✨ Nova programação**, escolha os tipos de mensagem, a frequência, o horário e o tom.\n"
+     "2. Clique em **👀 Ver exemplo** para ver como vai chegar.\n"
+     "3. Clique em **🚀 Ativar programação**. A IA escreve as mensagens e o app cria a automação no seu n8n sozinho.\n"
+     "4. Pronto! Pode fechar o Super Agente: o robô manda no horário. Para mexer depois, conecte de novo e use os botões da programação."),
+    ("🆘 Deu problema? Soluções rápidas",
+     "- **“Não consegui falar com o seu n8n”** → o endereço deve ser o do n8n (termina em .up.railway.app), não o do painel do Railway. "
+     "Se acabou de instalar, espere 2 minutos.\n"
+     "- **“O n8n recusou a chave”** → crie outra chave em Settings → n8n API e cole de novo (sem espaços).\n"
+     "- **“A Evolution recusou a chave”** → copie de novo a AUTHENTICATION_API_KEY em Variables.\n"
+     "- **“Não achei essa instância”** → o nome precisa ser igual ao criado no manager (ex.: principal).\n"
+     "- **“WhatsApp não está conectado”** → abra o /manager e leia o QR Code de novo.\n"
+     "- **A mensagem de teste não chegou** → confira o número que recebe (com DDD) e se o celular da ponte está com internet.\n"
+     "- **Medo de gastar muito** → no Railway, em Usage, coloque um limite de gasto.\n"
+     "- Ainda com dúvida? Pergunte no **💬 chat** aqui embaixo, do seu jeito."),
+]
+
 _PG_DONO = (
     "Para o dono do app ligar o sistema: 1) criar um projeto grátis no supabase.com, abrir o SQL Editor, colar o SQL do Super Agente "
     "(botão 🗄️ SQL do Supabase no quadro do dono, aba 📲 Mensagens) e clicar em Run; 2) em Project Settings → API copiar a Project URL e a "
@@ -23443,12 +24011,21 @@ def _pg_base_conhecimento(agente, cfg):
                for m in cfg["metricas"]]
     linhas.append("Também tem: calendário de constância de 30 dias, conquistas, metas (em 🎯 Minhas metas), gráficos de evolução, "
                   "botão 🤖 Analisar meu progresso com a IA e histórico com opção de apagar registros.")
+    central = bool(_pg_cfg_banco()[0])
     linhas.append("ABA 📲 MENSAGENS — passo a passo:")
-    linhas += [f"{i}. {a}: {b}" for i, (a, b) in enumerate(_PG_PASSOS_MSG, 1)]
+    linhas += [f"{i}. {a}: {b}" for i, (a, b) in enumerate(_PG_PASSOS_MSG if central else _PG_PASSOS_MSG_CLIENTE, 1)]
+    if not central:
+        linhas.append("TUTORIAL DO ZERO (para quem nunca usou n8n):")
+        linhas += [f"{t}\n{x}" for t, x in _PG_DO_ZERO]
+        linhas.append("ONDE ACHAR CADA DADO DA CONEXÃO:")
+        linhas += [f"- {a}: {b}" for a, b in _PG_CONEXAO]
+        linhas.append("GUARDAR O PROGRESSO: na aba 📈 Meu progresso, botão 💾 Baixar meu progresso (arquivo .json) e, na próxima "
+                      "visita, 📂 Carregar meu progresso.")
     linhas.append("Tipos de mensagem deste agente: " + ", ".join(cfg["msg_tipos"]) + ", 🔥 Motivação do dia.")
     linhas.append("DÚVIDAS COMUNS:")
-    linhas += [f"- {q} {r}" for q, r in _PG_FAQ]
-    linhas.append("CONFIGURAÇÃO (só para o dono do app): " + _PG_DONO)
+    linhas += [f"- {q} {r}" for q, r in (_PG_FAQ if central else _PG_FAQ_CLIENTE)]
+    if central:
+        linhas.append("CONFIGURAÇÃO (só para o dono do app): " + _PG_DONO)
     return "\n".join(linhas)
 
 
@@ -23482,8 +24059,12 @@ def _pg_aba_tutorial(agente, cfg, banco):
                 f'ferramentas. Escolha uma aba lá dentro, preencha e clique no botão principal.</div>', unsafe_allow_html=True)
     c2.markdown('<div class="pg-card"><h4>2. Registre seu progresso</h4>Na aba <b>📈 Meu progresso</b>, escolha o que registrar, '
                 'preencha e clique em <b>💾 Salvar registro</b>. Faça um pouco todo dia para manter a sequência 🔥.</div>', unsafe_allow_html=True)
-    c3.markdown('<div class="pg-card"><h4>3. Receba no WhatsApp</h4>Na aba <b>📲 Mensagens</b>, salve seu número, escolha o tipo, '
-                'os dias e o horário e clique em <b>🚀 Ativar programação</b>.</div>', unsafe_allow_html=True)
+    if banco.remoto:
+        c3.markdown('<div class="pg-card"><h4>3. Receba no WhatsApp</h4>Na aba <b>📲 Mensagens</b>, salve seu número, escolha o tipo, '
+                    'os dias e o horário e clique em <b>🚀 Ativar programação</b>.</div>', unsafe_allow_html=True)
+    else:
+        c3.markdown('<div class="pg-card"><h4>3. Receba no WhatsApp</h4>Na aba <b>📲 Mensagens</b>, conecte o seu n8n e a sua '
+                    'Evolution, escolha o tipo, os dias e o horário e clique em <b>🚀 Ativar programação</b>.</div>', unsafe_allow_html=True)
 
     sec = _pg_secoes(agente["codigo"])
     if sec:
@@ -23495,18 +24076,29 @@ def _pg_aba_tutorial(agente, cfg, banco):
                     "- **🔥 Constância:** cada dia com registro acende um quadradinho no calendário de 30 dias.\n"
                     "- **🏅 Conquistas:** acendem sozinhas quando você chega lá.\n"
                     "- **🤖 Analisar meu progresso:** a IA lê seus registros e diz o que está indo bem, o que melhorar e um desafio.")
+    if not banco.remoto:
+        _pg_h("🧰 Do zero: monte seu WhatsApp automático")
+        st.caption("Nunca usou n8n? Sem problema. Siga as etapas na ordem — cada uma explica exatamente onde clicar.")
+        for tit, txt in _PG_DO_ZERO:
+            with st.expander(tit):
+                st.markdown(txt)
     with st.expander("📲 Como programar mensagens no WhatsApp"):
-        st.markdown("\n".join(f"{i}. **{a}** — {b}" for i, (a, b) in enumerate(_PG_PASSOS_MSG, 1)))
+        st.markdown("\n".join(f"{i}. **{a}** — {b}" for i, (a, b) in enumerate(_PG_PASSOS_MSG if banco.remoto else _PG_PASSOS_MSG_CLIENTE, 1)))
+    if not banco.remoto:
+        with st.expander("🔌 Onde achar cada dado da conexão (n8n e Evolution)"):
+            st.markdown("\n".join(f"- **{a}:** {b}" for a, b in _PG_CONEXAO))
+        with st.expander("💾 Como guardar seu progresso"):
+            st.markdown("1. Na aba **📈 Meu progresso**, clique em **💾 Baixar meu progresso** antes de sair.\n"
+                        "2. Guarde o arquivo no computador ou no celular.\n"
+                        "3. Na próxima visita, use **📂 Carregar meu progresso** e escolha o arquivo. Vale para todos os agentes.")
     with st.expander("❓ Dúvidas comuns"):
-        for q, r in _PG_FAQ:
+        for q, r in (_PG_FAQ if banco.remoto else _PG_FAQ_CLIENTE):
             st.markdown(f"**{q}**  \n{r}")
-    if not banco.remoto and not st.session_state.get("_pg_demo"):
-        _pg_kit_dono("_tut")
 
     _pg_h("💬 Pergunte qualquer coisa")
     chave = f"pg_chat_{aid}"
     hist = st.session_state.setdefault(chave, [])
-    rapidas = ["Por onde eu começo?", "Como programo uma mensagem?", "Como registro meu progresso?", "O que cada aba faz?"]
+    rapidas = ["Nunca usei n8n. Por onde começo?", "Como conecto meu WhatsApp?", "Onde acho a chave do meu n8n?", "Como guardo meu progresso?"]
     escolha = st.pills("Perguntas rápidas", rapidas, key=f"pg_rap_{aid}_{len(hist)}", label_visibility="collapsed")
     with st.container(height=420, border=True, key=f"pg_chatbox_{aid}"):
         if not hist:
@@ -23537,7 +24129,11 @@ def _pg_moldura(agente):
     progs = banco.programas(agente["id"])
     _pg_css(cfg["cor"], cfg["clara"])
     with st.container(key="sa_shell"):
-        _pg_cabecalho(agente, cfg, banco, dados, sum(1 for p in progs if p.get("ativo")))
+        if banco.remoto or st.session_state.get("_pg_demo"):
+            n_ativos = sum(1 for p in progs if p.get("ativo"))
+        else:
+            n_ativos = sum(1 for p in st.session_state.get(f"_pg_progs_{agente['id']}", []) if p.get("ativo"))
+        _pg_cabecalho(agente, cfg, banco, dados, n_ativos)
         t_ag, t_pg, t_msg, t_tut = st.tabs([f"{agente['emoji']} {agente['nome']}", "📈 Meu progresso", "📲 Mensagens",
                                             "🎓 Tutorial e ajuda"])
         # progresso e mensagens primeiro: se o agente parar a página (st.stop), estas abas já estão desenhadas
@@ -23546,7 +24142,10 @@ def _pg_moldura(agente):
                 _pg_aba_progresso(agente, cfg, banco, dados)
         with t_msg:
             with st.container(key="msg_area"):
-                _pg_aba_mensagens(agente, cfg, banco, dados, progs)
+                if banco.remoto:
+                    _pg_aba_mensagens(agente, cfg, banco, dados, progs)
+                else:
+                    _pg_aba_mensagens_cliente(agente, cfg, dados)
         with t_tut:
             with st.container(key="tut_area"):
                 _pg_aba_tutorial(agente, cfg, banco)
