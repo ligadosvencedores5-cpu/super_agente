@@ -324,6 +324,8 @@ input, textarea, select,
     box-shadow: 0 4px 14px rgba(34,197,94,.45) !important; }
 .st-key-sa_hub_recreio button:hover { background: linear-gradient(135deg, #16A34A, #166534) !important; }
 .st-key-sa_hub_recreio button, .st-key-sa_hub_recreio button * { color: #FFFFFF !important; font-weight: 700 !important; }
+.stApp .hub-novo { display:inline-block; margin-top:8px; background:#EEF2FF; color:#4338CA !important; border-radius:999px;
+    padding:3px 10px; font-size:.72em; font-weight:700; }
 .hub-card {
     background: linear-gradient(135deg, #FFFFFF, #F8F9FA);
     border: 1px solid #DEE2E6; border-radius: 16px; padding: 24px 16px;
@@ -22159,6 +22161,1043 @@ p, span, label, div, li, td, th, h1, h2, h3, h4, h5, h6,
 # ══════════════════════════════════════════════════════════════════════════
 # TELA: LOGIN
 # ══════════════════════════════════════════════════════════════════════════
+# ══════════════════════════════════════════════════════════════════════════
+# NOVO: ACOMPANHAMENTO DE PROGRESSO + MENSAGENS PROGRAMADAS NO WHATSAPP
+# Piloto: Guia de Viagens, NutriMind AI e Personal Trainer.
+# Dados no Supabase (st.secrets SUPABASE_URL e SUPABASE_KEY). Sem isso, tudo
+# funciona só durante a sessão (modo teste) e a programação de mensagens fica
+# desligada. Quem dispara as mensagens no horário é o n8n (fluxo à parte).
+# ══════════════════════════════════════════════════════════════════════════
+import hashlib as _pg_hash
+import html
+import json as _pg_json
+from datetime import datetime as _pg_dt, date as _pg_date, time as _pg_time, timedelta as _pg_td
+from zoneinfo import ZoneInfo as _PG_ZI
+
+_PG_FUSO = _PG_ZI("America/Sao_Paulo")
+_PG_DIAS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"]          # 0 = domingo (igual ao banco)
+_PG_DIAS_LONGO = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"]
+
+# ── Configuração de cada agente do piloto ────────────────────────────────
+# tipos de métrica:
+#   evento  → cada registro é uma vez que aconteceu (treino, viagem); valor opcional
+#   ultimo  → série de medidas (peso); mostra o último e a evolução
+#   dia     → soma por dia (água); compara o dia com a meta
+#   soma    → total acumulado (dinheiro guardado); compara com a meta
+#   data    → data futura (próxima viagem); contagem regressiva
+#   escolha → nota do dia (seguiu o plano?) em %
+#   recorde → melhor marca por item (carga por exercício)
+SA_PILOTO = {
+    "viagens": {
+        "cor": "#0284C7", "clara": "#E0F2FE", "frase": "Planeje, guarde e acompanhe cada viagem.",
+        "metricas": [
+            {"id": "viagem", "nome": "Viagens feitas", "icone": "✈️", "tipo": "evento",
+             "texto": "Destino", "valor": "Dias de viagem", "unidade": "dias"},
+            {"id": "cofrinho", "nome": "Guardado para viajar", "icone": "💰", "tipo": "soma",
+             "valor": "Quanto você guardou (R$)", "unidade": "R$", "meta": "Meta para a próxima viagem (R$)"},
+            {"id": "proxima", "nome": "Próxima viagem", "icone": "📅", "tipo": "data", "texto": "Destino"},
+            {"id": "lugar", "nome": "Lugares na lista de desejos", "icone": "📍", "tipo": "evento", "texto": "Lugar"},
+        ],
+        "conquistas": [
+            ("🧳", "Primeira viagem registrada", lambda d: d.contar("viagem") >= 1),
+            ("🌎", "Explorador: 3 viagens", lambda d: d.contar("viagem") >= 3),
+            ("🐷", "Cofrinho começou", lambda d: d.total("cofrinho") > 0),
+            ("🏆", "Meta do cofrinho batida", lambda d: d.meta("cofrinho") and d.total("cofrinho") >= d.meta("cofrinho")),
+            ("📅", "Próxima viagem marcada", lambda d: d.proxima_data("proxima") is not None),
+            ("🔥", "7 dias seguidos registrando", lambda d: d.sequencia() >= 7),
+        ],
+        "msg_tipos": ["💰 Lembrete para guardar dinheiro", "📅 Contagem para a próxima viagem", "🌍 Dica de destino",
+                      "💡 Dica para economizar na viagem", "🎒 Lembrete do que levar"],
+    },
+    "nutricao": {
+        "cor": "#16A34A", "clara": "#DCFCE7", "frase": "Peso, água e plano alimentar no mesmo lugar.",
+        "metricas": [
+            {"id": "peso", "nome": "Peso", "icone": "⚖️", "tipo": "ultimo", "valor": "Peso de hoje (kg)",
+             "unidade": "kg", "meta": "Peso que você quer chegar (kg)", "passo": 0.1},
+            {"id": "agua", "nome": "Água", "icone": "💧", "tipo": "dia", "valor": "Quanto bebeu agora (litros)",
+             "unidade": "L", "meta": "Meta de água por dia (litros)", "passo": 0.25},
+            {"id": "plano", "nome": "Seguiu o plano", "icone": "🥗", "tipo": "escolha",
+             "opcoes": {"✅ Sim": 1.0, "⚠️ Em parte": 0.5, "❌ Não": 0.0}},
+            {"id": "refeicao", "nome": "Refeições registradas", "icone": "🍽️", "tipo": "evento", "texto": "O que comeu"},
+        ],
+        "conquistas": [
+            ("⚖️", "Primeira pesagem", lambda d: d.contar("peso") >= 1),
+            ("💧", "Bateu a meta de água num dia", lambda d: d.meta("agua") and d.melhor_dia("agua") >= d.meta("agua")),
+            ("🥗", "Seguiu o plano 5 vezes", lambda d: d.contar_valor("plano", 1.0) >= 5),
+            ("📉", "Primeiro quilo a menos", lambda d: d.variacao("peso") <= -1),
+            ("🎯", "Chegou no peso desejado", lambda d: d.meta("peso") and d.contar("peso") >= 2 and d.chegou_meta("peso")),
+            ("🔥", "7 dias seguidos registrando", lambda d: d.sequencia() >= 7),
+        ],
+        "msg_tipos": ["💧 Lembrete de beber água", "⚖️ Lembrete de se pesar", "🥗 Dica de alimentação saudável",
+                      "🍽️ Lembrete de registrar as refeições", "🔥 Motivação para seguir o plano"],
+    },
+    "personal": {
+        "cor": "#EA580C", "clara": "#FFEDD5", "frase": "Cada treino conta. Veja sua evolução.",
+        "metricas": [
+            {"id": "treino", "nome": "Treinos feitos", "icone": "🏋️", "tipo": "evento", "texto": "Treino (ex.: pernas, corrida)",
+             "valor": "Duração (minutos)", "unidade": "min", "meta": "Meta de treinos por semana"},
+            {"id": "carga", "nome": "Recordes de carga", "icone": "🏆", "tipo": "recorde", "texto": "Exercício (ex.: supino)",
+             "valor": "Carga (kg)", "unidade": "kg", "passo": 0.5},
+            {"id": "peso_corpo", "nome": "Peso corporal", "icone": "⚖️", "tipo": "ultimo", "valor": "Peso de hoje (kg)",
+             "unidade": "kg", "meta": "Peso que você quer chegar (kg)", "passo": 0.1},
+            {"id": "energia", "nome": "Disposição", "icone": "⚡", "tipo": "escolha",
+             "opcoes": {"🚀 Ótima": 1.0, "🙂 Normal": 0.6, "😴 Cansado": 0.2}},
+        ],
+        "conquistas": [
+            ("💪", "Primeiro treino registrado", lambda d: d.contar("treino") >= 1),
+            ("🔟", "10 treinos", lambda d: d.contar("treino") >= 10),
+            ("⏱️", "5 horas de treino", lambda d: d.total("treino") >= 300),
+            ("🏆", "Primeiro recorde de carga", lambda d: d.contar("carga") >= 1),
+            ("📅", "Bateu a meta da semana", lambda d: d.meta("treino") and d.contar_semana("treino") >= d.meta("treino")),
+            ("🔥", "7 dias seguidos registrando", lambda d: d.sequencia() >= 7),
+        ],
+        "msg_tipos": ["⏰ Lembrete do treino", "🔥 Motivação para treinar", "🥤 Lembrete de hidratação e descanso",
+                      "💡 Dica de exercício", "📊 Como está meu progresso"],
+    },
+}
+_PG_TONS = ["🎉 Animado", "🎯 Direto ao ponto", "💛 Carinhoso", "😄 Divertido"]
+
+
+def _pg_hoje():
+    return _pg_dt.now(_PG_FUSO).date()
+
+
+def _pg_uid():
+    chave = st.session_state.get("sa_api_key", "") or ""
+    return _pg_hash.sha256(("meusagentes:" + chave).encode()).hexdigest()[:32]
+
+
+def _pg_cfg_banco():
+    try:
+        url = st.secrets.get("SUPABASE_URL", "") or os.environ.get("SUPABASE_URL", "")
+        key = st.secrets.get("SUPABASE_KEY", "") or os.environ.get("SUPABASE_KEY", "")
+    except Exception:
+        url = os.environ.get("SUPABASE_URL", "")
+        key = os.environ.get("SUPABASE_KEY", "")
+    return (url.rstrip("/"), key) if url and key else (None, None)
+
+
+# ── Banco: Supabase (de verdade) ou memória da sessão (modo teste) ────────
+class _PGBanco:
+    def __init__(self):
+        self.url, self.key = _pg_cfg_banco()
+        self.remoto = bool(self.url)
+        self.uid = _pg_uid()
+        self.erro = ""
+        if not self.remoto:
+            self.mem = st.session_state.setdefault("_pg_mem", {"usuario": {}, "progresso": [], "metas": {},
+                                                               "programas": [], "fila": [], "envios": [], "n": 0})
+
+    # Supabase REST
+    def _req(self, metodo, caminho, params=None, corpo=None, prefer="return=representation"):
+        import requests as _rq
+        h = {"apikey": self.key, "Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
+        if prefer:
+            h["Prefer"] = prefer
+        try:
+            r = _rq.request(metodo, f"{self.url}/rest/v1/{caminho}", params=params, json=corpo, headers=h, timeout=15)
+            if r.status_code >= 400:
+                self.erro = f"{r.status_code}: {r.text[:200]}"
+                return None
+            return r.json() if r.text else []
+        except Exception as e:
+            self.erro = str(e)[:200]
+            return None
+
+    def _novo_id(self):
+        self.mem["n"] += 1
+        return self.mem["n"]
+
+    # usuário
+    def garantir_usuario(self, nome):
+        if self.remoto:
+            if st.session_state.get("_pg_usuario_ok") == self.uid:
+                return
+            r = self._req("POST", "ma_usuarios", params={"on_conflict": "id"}, corpo={"id": self.uid, "nome": nome},
+                          prefer="resolution=merge-duplicates,return=minimal")
+            if r is not None:
+                st.session_state["_pg_usuario_ok"] = self.uid
+        else:
+            self.mem["usuario"].setdefault("nome", nome)
+
+    def usuario(self):
+        if self.remoto:
+            r = self._req("GET", "ma_usuarios", params={"id": f"eq.{self.uid}", "select": "*"})
+            return (r or [{}])[0] if r else {}
+        return dict(self.mem["usuario"])
+
+    def salvar_telefone(self, tel, consent):
+        dados = {"telefone": tel, "consentimento_em": _pg_dt.now(_PG_FUSO).isoformat() if consent else None, "saiu_em": None}
+        if self.remoto:
+            return self._req("PATCH", "ma_usuarios", params={"id": f"eq.{self.uid}"}, corpo=dados) is not None
+        self.mem["usuario"].update(dados)
+        return True
+
+    # progresso
+    def progresso(self, agente):
+        if self.remoto:
+            r = self._req("GET", "ma_progresso", params={"usuario_id": f"eq.{self.uid}", "agente": f"eq.{agente}",
+                                                       "select": "*", "order": "data.asc,id.asc", "limit": "2000"})
+            return r or []
+        return [p for p in self.mem["progresso"] if p["agente"] == agente]
+
+    def registrar(self, agente, metrica, valor=None, texto=None, data=None):
+        reg = {"usuario_id": self.uid, "agente": agente, "metrica": metrica, "valor": valor,
+               "texto": texto or None, "data": (data or _pg_hoje()).isoformat()}
+        if self.remoto:
+            return self._req("POST", "ma_progresso", corpo=reg) is not None
+        reg["id"] = self._novo_id()
+        self.mem["progresso"].append(reg)
+        return True
+
+    def apagar_registro(self, rid):
+        if self.remoto:
+            return self._req("DELETE", "ma_progresso", params={"id": f"eq.{rid}", "usuario_id": f"eq.{self.uid}"},
+                             prefer="return=minimal") is not None
+        self.mem["progresso"] = [p for p in self.mem["progresso"] if p["id"] != rid]
+        return True
+
+    # metas
+    def metas(self, agente):
+        if self.remoto:
+            r = self._req("GET", "ma_metas", params={"usuario_id": f"eq.{self.uid}", "agente": f"eq.{agente}", "select": "*"})
+            return {m["metrica"]: float(m["alvo"]) for m in (r or []) if m.get("alvo") is not None}
+        return dict(self.mem["metas"].get(agente, {}))
+
+    def salvar_meta(self, agente, metrica, alvo):
+        if self.remoto:
+            return self._req("POST", "ma_metas", params={"on_conflict": "usuario_id,agente,metrica"},
+                             corpo={"usuario_id": self.uid, "agente": agente, "metrica": metrica, "alvo": alvo},
+                             prefer="resolution=merge-duplicates,return=minimal") is not None
+        self.mem["metas"].setdefault(agente, {})[metrica] = alvo
+        return True
+
+    # programações de mensagens
+    def programas(self, agente):
+        if self.remoto:
+            r = self._req("GET", "ma_programas", params={"usuario_id": f"eq.{self.uid}", "agente": f"eq.{agente}",
+                                                       "select": "*,ma_fila(count)", "ma_fila.enviado_em": "is.null",
+                                                       "order": "id.desc"})
+            for p in (r or []):
+                p["restantes"] = (p.pop("ma_fila", None) or [{"count": 0}])[0].get("count", 0)
+            return r or []
+        out = []
+        for p in self.mem["programas"]:
+            if p["agente"] == agente:
+                q = dict(p)
+                q["restantes"] = sum(1 for f in self.mem["fila"] if f["programa_id"] == p["id"] and not f.get("enviado_em"))
+                out.append(q)
+        return sorted(out, key=lambda x: -x["id"])
+
+    def criar_programa(self, dados, mensagens):
+        dados = dict(dados, usuario_id=self.uid)
+        if self.remoto:
+            r = self._req("POST", "ma_programas", corpo=dados)
+            if not r:
+                return None
+            pid = r[0]["id"]
+            ok = self._req("POST", "ma_fila", corpo=[{"programa_id": pid, "ordem": i, "texto": t} for i, t in enumerate(mensagens)],
+                           prefer="return=minimal")
+            return pid if ok is not None else None
+        dados["id"] = pid = self._novo_id()
+        self.mem["programas"].append(dados)
+        for i, t in enumerate(mensagens):
+            self.mem["fila"].append({"id": self._novo_id(), "programa_id": pid, "ordem": i, "texto": t, "enviado_em": None})
+        return pid
+
+    def acrescentar_mensagens(self, pid, mensagens, base_ordem=1000):
+        if self.remoto:
+            return self._req("POST", "ma_fila", corpo=[{"programa_id": pid, "ordem": base_ordem + i, "texto": t}
+                                                        for i, t in enumerate(mensagens)], prefer="return=minimal") is not None
+        for i, t in enumerate(mensagens):
+            self.mem["fila"].append({"id": self._novo_id(), "programa_id": pid, "ordem": base_ordem + i, "texto": t, "enviado_em": None})
+        return True
+
+    def atualizar_programa(self, pid, dados):
+        if self.remoto:
+            return self._req("PATCH", "ma_programas", params={"id": f"eq.{pid}", "usuario_id": f"eq.{self.uid}"},
+                             corpo=dados, prefer="return=minimal") is not None
+        for p in self.mem["programas"]:
+            if p["id"] == pid:
+                p.update(dados)
+        return True
+
+    def apagar_programa(self, pid):
+        if self.remoto:
+            return self._req("DELETE", "ma_programas", params={"id": f"eq.{pid}", "usuario_id": f"eq.{self.uid}"},
+                             prefer="return=minimal") is not None
+        self.mem["programas"] = [p for p in self.mem["programas"] if p["id"] != pid]
+        self.mem["fila"] = [f for f in self.mem["fila"] if f["programa_id"] != pid]
+        return True
+
+    def proximas_da_fila(self, pid, n=3):
+        if self.remoto:
+            return [f["texto"] for f in (self._req("GET", "ma_fila", params={"programa_id": f"eq.{pid}", "enviado_em": "is.null",
+                                                                          "select": "texto", "order": "ordem.asc,id.asc",
+                                                                          "limit": str(n)}) or [])]
+        fs = sorted([f for f in self.mem["fila"] if f["programa_id"] == pid and not f.get("enviado_em")], key=lambda f: (f["ordem"], f["id"]))
+        return [f["texto"] for f in fs[:n]]
+
+    def envios(self, programa_ids):
+        if not programa_ids:
+            return []
+        if self.remoto:
+            return self._req("GET", "ma_envios", params={"usuario_id": f"eq.{self.uid}",
+                                                        "programa_id": "in.(" + ",".join(map(str, programa_ids)) + ")",
+                                                        "select": "*", "order": "enviado_em.desc", "limit": "15"}) or []
+        return [e for e in self.mem["envios"] if e.get("programa_id") in programa_ids][-15:][::-1]
+
+
+# ── Cálculos sobre os registros ───────────────────────────────────────────
+class _PGDados:
+    def __init__(self, regs, metas):
+        self.regs = regs
+        self.metas_ = metas
+
+    def de(self, m):
+        return [r for r in self.regs if r["metrica"] == m]
+
+    @staticmethod
+    def _v(r):
+        try:
+            return float(r.get("valor")) if r.get("valor") is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _d(r):
+        try:
+            return _pg_date.fromisoformat(str(r["data"])[:10])
+        except Exception:
+            return _pg_hoje()
+
+    def contar(self, m):
+        return len(self.de(m))
+
+    def contar_valor(self, m, v):
+        return sum(1 for r in self.de(m) if self._v(r) == v)
+
+    def total(self, m):
+        return sum(self._v(r) or 0 for r in self.de(m))
+
+    def ultimo(self, m):
+        vs = [self._v(r) for r in self.de(m) if self._v(r) is not None]
+        return vs[-1] if vs else None
+
+    def primeiro(self, m):
+        vs = [self._v(r) for r in self.de(m) if self._v(r) is not None]
+        return vs[0] if vs else None
+
+    def variacao(self, m):
+        a, b = self.primeiro(m), self.ultimo(m)
+        return (b - a) if a is not None and b is not None else 0
+
+    def meta(self, m):
+        return self.metas_.get(m)
+
+    def chegou_meta(self, m):
+        alvo, ini, fim = self.meta(m), self.primeiro(m), self.ultimo(m)
+        if alvo is None or ini is None or fim is None:
+            return False
+        return fim <= alvo if alvo < ini else fim >= alvo
+
+    def por_dia(self, m):
+        d = {}
+        for r in self.de(m):
+            d[self._d(r)] = d.get(self._d(r), 0) + (self._v(r) or 0)
+        return d
+
+    def melhor_dia(self, m):
+        return max(self.por_dia(m).values() or [0])
+
+    def hoje(self, m):
+        return self.por_dia(m).get(_pg_hoje(), 0)
+
+    def contar_semana(self, m):
+        ini = _pg_hoje() - _pg_td(days=_pg_hoje().weekday())
+        return sum(1 for r in self.de(m) if self._d(r) >= ini)
+
+    def proxima_data(self, m):
+        fut = []
+        for r in self.de(m):
+            try:
+                d = _pg_date.fromisoformat(str(r.get("texto") or "").split("|")[0])
+                if d >= _pg_hoje():
+                    fut.append((d, str(r.get("texto")).split("|", 1)[-1]))
+            except Exception:
+                pass
+        return min(fut) if fut else None
+
+    def dias_ativos(self):
+        return {self._d(r) for r in self.regs}
+
+    def sequencia(self):
+        dias, n, d = self.dias_ativos(), 0, _pg_hoje()
+        if d not in dias:
+            d -= _pg_td(days=1)
+        while d in dias:
+            n += 1
+            d -= _pg_td(days=1)
+        return n
+
+    def adesao(self, m, dias=7):
+        lim = _pg_hoje() - _pg_td(days=dias - 1)
+        vs = [self._v(r) for r in self.de(m) if self._d(r) >= lim and self._v(r) is not None]
+        return (sum(vs) / len(vs) * 100) if vs else None
+
+    def recordes(self, m):
+        best = {}
+        for r in self.de(m):
+            nome = (r.get("texto") or "—").strip().capitalize()
+            v = self._v(r) or 0
+            if v >= best.get(nome, (0, None))[0]:
+                best[nome] = (v, self._d(r))
+        return sorted(best.items(), key=lambda x: -x[1][0])
+
+
+def _pg_fmt(v, un=""):
+    if v is None:
+        return "—"
+    if un == "R$":
+        return "R$ " + f"{v:,.0f}".replace(",", ".")
+    s = f"{v:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    s = s[:-2] if s.endswith(",0") else s
+    return f"{s} {un}".strip()
+
+
+def _pg_calc_proximo(freq, dias, intervalo, hora, depois=None):
+    """Mesma regra da função ma_calc_proximo do banco (primeiro envio)."""
+    agora = (depois or _pg_dt.now(_PG_FUSO)).astimezone(_PG_FUSO)
+    for k in range(0, 15):
+        d = agora.date() + _pg_td(days=k)
+        cand = _pg_dt.combine(d, hora, tzinfo=_PG_FUSO)
+        dow = (d.weekday() + 1) % 7            # Python: seg=0 → banco: dom=0
+        if cand > agora and (freq in ("diaria", "intervalo") or (freq == "dias" and dow in dias)):
+            return cand
+    return None
+
+
+def _pg_quando(dt):
+    if not dt:
+        return "—"
+    if isinstance(dt, str):
+        try:
+            dt = _pg_dt.fromisoformat(dt.replace("Z", "+00:00"))
+        except Exception:
+            return dt
+    dt = dt.astimezone(_PG_FUSO)
+    hoje = _pg_hoje()
+    if dt.date() == hoje:
+        dia = "hoje"
+    elif dt.date() == hoje + _pg_td(days=1):
+        dia = "amanhã"
+    else:
+        dia = f"{_PG_DIAS_LONGO[(dt.weekday() + 1) % 7]}, {dt:%d/%m}"
+    return f"{dia} às {dt:%H:%M}"
+
+
+def _pg_freq_texto(p):
+    h = str(p.get("hora", ""))[:5]
+    if p["frequencia"] == "diaria":
+        return f"Todo dia às {h}"
+    if p["frequencia"] == "dias":
+        return ", ".join(_PG_DIAS[i] for i in sorted(p.get("dias") or [])) + f" às {h}"
+    n = int(p.get("intervalo") or 1)
+    return f"A cada {n} dias às {h}"
+
+
+# ── Visual (claro e limpo, com a cor de cada agente) ──────────────────────
+def _pg_css(cor, clara):
+    st.markdown(f"""<style>
+    .pg-head {{ background:linear-gradient(135deg,#FFFFFF 0%,{clara} 100%); border:1px solid {cor}33; border-radius:22px;
+        padding:20px 22px; display:flex; gap:18px; align-items:center; box-shadow:0 10px 30px {cor}1A; margin-bottom:6px; flex-wrap:wrap; }}
+    .pg-ico {{ width:68px; height:68px; border-radius:20px; background:#fff; display:flex; align-items:center; justify-content:center;
+        font-size:2.2em; box-shadow:0 6px 16px {cor}33; flex:0 0 auto; }}
+    .pg-tit {{ flex:1 1 220px; min-width:0; }}
+    .stApp .pg-tit .pg-nome {{ font-size:1.45em; font-weight:800; color:#0F172A !important; line-height:1.15; }}
+    .stApp .pg-tit .pg-frase {{ color:#475569 !important; font-size:.95em; margin-top:2px; }}
+    .pg-chips {{ display:flex; gap:8px; flex-wrap:wrap; }}
+    .stApp .pg-chip {{ background:#fff; border:1px solid {cor}33; border-radius:999px; padding:6px 12px; font-size:.85em;
+        color:#0F172A !important; font-weight:600; white-space:nowrap; }}
+    .stApp .pg-chip b {{ color:{cor} !important; }}
+    .stApp .st-key-sa_shell [data-testid="stTab"][aria-selected="true"] p {{ color:{cor} !important; font-weight:700 !important; }}
+    .stApp .st-key-sa_shell .react-aria-SelectionIndicator {{ background-color:{cor} !important; }}
+    .stApp .pg-h {{ font-size:1.12em; font-weight:800; color:#0F172A !important; margin:6px 0 4px; }}
+    .st-key-pg_area .stButton>button, .st-key-msg_area .stButton>button {{ background:#fff !important; color:#0F172A !important;
+        border:1px solid #CBD5E1 !important; box-shadow:none !important; border-radius:12px !important; height:auto !important; min-height:2.6em; }}
+    .stApp .st-key-pg_area .stButton>button p, .stApp .st-key-msg_area .stButton>button p,
+    .stApp .st-key-pg_area .stButton>button span, .stApp .st-key-msg_area .stButton>button span,
+    .stApp .st-key-pg_area .stButton>button div, .stApp .st-key-msg_area .stButton>button div {{ color:#0F172A !important; }}
+    .st-key-pg_area .stButton>button:hover, .st-key-msg_area .stButton>button:hover {{ border-color:{cor} !important; background:{clara} !important; }}
+    .st-key-pg_area .stButton>button[kind="primary"], .st-key-msg_area .stButton>button[kind="primary"],
+    .st-key-pg_area [data-testid="stFormSubmitButton"] button, .st-key-msg_area [data-testid="stFormSubmitButton"] button {{
+        background:{cor} !important; border:1px solid {cor} !important; box-shadow:0 6px 16px {cor}40 !important; }}
+    .stApp .st-key-pg_area .stButton>button[kind="primary"] p, .stApp .st-key-msg_area .stButton>button[kind="primary"] p,
+    .stApp .st-key-pg_area [data-testid="stFormSubmitButton"] button p, .stApp .st-key-msg_area [data-testid="stFormSubmitButton"] button p {{ color:#fff !important; }}
+    .stApp .st-key-msg_area [data-testid="stMultiSelect"] [data-tag] {{ background-color:{cor} !important; }}
+    .stApp .st-key-msg_area [data-testid="stMultiSelect"] [data-tag] span, .stApp .st-key-msg_area [data-testid="stMultiSelect"] [data-tag] button {{ color:#fff !important; }}
+    .stApp .st-key-msg_area button[data-variant][aria-checked="true"], .stApp .st-key-msg_area button[data-variant][aria-pressed="true"],
+    .stApp .st-key-msg_area button[data-variant][data-selected="true"] {{ background:{clara} !important; border-color:{cor} !important; }}
+    .stApp .st-key-msg_area button[data-variant][aria-checked="true"] p, .stApp .st-key-msg_area button[data-variant][data-selected="true"] p {{ color:{cor} !important; font-weight:700 !important; }}
+
+    .pg-kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin:4px 0 6px; }}
+    .pg-kpi {{ background:#fff; border:1px solid #E2E8F0; border-radius:18px; padding:14px 16px; box-shadow:0 4px 14px rgba(15,23,42,.05); }}
+    .stApp .pg-kpi .pg-kl {{ font-size:.8em; color:#64748B !important; font-weight:600; }}
+    .stApp .pg-kpi .pg-kv {{ font-size:1.65em; font-weight:800; color:#0F172A !important; line-height:1.2; margin-top:2px; }}
+    .stApp .pg-kpi .pg-ks {{ font-size:.8em; color:#64748B !important; margin-top:2px; }}
+    .stApp .pg-kpi .pg-ks b {{ color:{cor} !important; }}
+    .pg-bar {{ height:8px; background:#EEF2F7; border-radius:99px; overflow:hidden; margin-top:8px; }}
+    .pg-bar i {{ display:block; height:100%; background:{cor}; border-radius:99px; }}
+    .pg-card {{ background:#fff; border:1px solid #E2E8F0; border-radius:18px; padding:16px 18px; box-shadow:0 4px 14px rgba(15,23,42,.05); }}
+    .stApp .pg-card h4 {{ margin:0 0 8px 0 !important; font-size:1.02em !important; color:#0F172A !important; }}
+    .pg-cal {{ display:grid; grid-template-columns:repeat(15,1fr); gap:5px; }}
+    .pg-cal span {{ aspect-ratio:1; border-radius:6px; background:#EEF2F7; }}
+    .pg-cal span.on {{ background:{cor}; }}
+    .pg-cal span.hoje {{ outline:2px solid {cor}; outline-offset:1px; }}
+    .pg-badges {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; }}
+    .pg-badge {{ border-radius:16px; padding:12px; text-align:center; border:1px dashed #CBD5E1; background:#F8FAFC; }}
+    .pg-badge.on {{ border:1px solid {cor}55; background:{clara}; }}
+    .pg-badge .e {{ font-size:1.7em; filter:grayscale(1); opacity:.45; }}
+    .pg-badge.on .e {{ filter:none; opacity:1; }}
+    .stApp .pg-badge .t {{ font-size:.8em; font-weight:700; color:#334155 !important; margin-top:4px; }}
+    .pg-zap {{ background:#ECE5DD; border-radius:22px; padding:14px; border:8px solid #0F172A; max-width:340px; margin:0 auto; }}
+    .stApp .pg-zap .top {{ background:#075E54; color:#fff !important; margin:-14px -14px 12px; padding:10px 14px; border-radius:14px 14px 0 0;
+        font-weight:700; font-size:.9em; }}
+    .stApp .pg-zap .b {{ background:#fff; border-radius:0 12px 12px 12px; padding:9px 12px; font-size:.9em; color:#111 !important;
+        box-shadow:0 1px 1px rgba(0,0,0,.1); margin-bottom:8px; white-space:pre-wrap; line-height:1.4; }}
+    .stApp .pg-zap .h {{ text-align:right; font-size:.7em; color:#667781 !important; margin-top:2px; }}
+    .pg-prog {{ background:#fff; border:1px solid #E2E8F0; border-left:5px solid {cor}; border-radius:16px; padding:12px 16px; }}
+    .pg-prog.off {{ border-left-color:#CBD5E1; opacity:.8; }}
+    .stApp .pg-prog .n {{ font-weight:800; color:#0F172A !important; }}
+    .stApp .pg-prog .s {{ font-size:.85em; color:#475569 !important; margin-top:2px; }}
+    .stApp .pg-aviso {{ background:#F8FAFC; border:1px solid #E2E8F0; border-radius:14px; padding:10px 14px; font-size:.85em; color:#475569 !important; }}
+    .st-key-sa_shell .stButton>button[kind="primary"], .st-key-sa_shell [data-testid="stFormSubmitButton"] button {{
+        background:{cor} !important; border-color:{cor} !important; }}
+    .st-key-sa_shell .stButton>button[kind="primary"] *, .st-key-sa_shell [data-testid="stFormSubmitButton"] button * {{ color:#fff !important; }}
+    @media (max-width:640px) {{ .pg-head {{ padding:16px; }} .pg-ico {{ width:56px; height:56px; font-size:1.8em; }}
+        .pg-kpi .pg-kv {{ font-size:1.4em; }} .pg-cal {{ grid-template-columns:repeat(10,1fr); }} }}
+    </style>""", unsafe_allow_html=True)
+
+
+def _pg_h(t):
+    st.markdown(f'<div class="pg-h">{t}</div>', unsafe_allow_html=True)
+
+
+def _pg_cabecalho(agente, cfg, banco, dados, n_progs):
+    seq = dados.sequencia()
+    mes = sum(1 for r in dados.regs if str(r["data"])[:7] == _pg_hoje().isoformat()[:7])
+    st.markdown(f"""<div class="pg-head"><div class="pg-ico">{agente['emoji']}</div>
+      <div class="pg-tit"><div class="pg-nome">{agente['nome']}</div><div class="pg-frase">{cfg['frase']}</div></div>
+      <div class="pg-chips"><span class="pg-chip">🔥 <b>{seq}</b> {'dia seguido' if seq == 1 else 'dias seguidos'}</span>
+      <span class="pg-chip">📈 <b>{mes}</b> registros no mês</span>
+      <span class="pg-chip">📲 <b>{n_progs}</b> {'mensagem programada' if n_progs == 1 else 'mensagens programadas'}</span></div></div>""",
+                unsafe_allow_html=True)
+
+
+def _pg_kpi(m, dados):
+    un = m.get("unidade", "")
+    t = m["tipo"]
+    rotulo, valor, sub, barra = f"{m['icone']} {m['nome']}", "—", "Ainda sem registros", None
+    alvo = dados.meta(m["id"])
+    if t == "evento":
+        n = dados.contar(m["id"])
+        valor = str(n)
+        sub = f"<b>{dados.contar_semana(m['id'])}</b> nesta semana"
+        if un and dados.total(m["id"]):
+            sub += f" · {_pg_fmt(dados.total(m['id']), un)} no total"
+        if alvo:
+            barra = min(dados.contar_semana(m["id"]) / alvo, 1)
+            sub = f"<b>{dados.contar_semana(m['id'])}</b> de {int(alvo)} nesta semana"
+    elif t == "ultimo":
+        u = dados.ultimo(m["id"])
+        if u is not None:
+            valor = _pg_fmt(u, un)
+            var = dados.variacao(m["id"])
+            sub = f"<b>{'+' if var > 0 else ''}{_pg_fmt(var, un)}</b> desde o início"
+            if alvo:
+                ini = dados.primeiro(m["id"])
+                total = abs(ini - alvo) or 1
+                barra = max(0, min(1 - abs(u - alvo) / total, 1))
+                sub += f" · meta {_pg_fmt(alvo, un)}"
+    elif t == "dia":
+        h = dados.hoje(m["id"])
+        valor = _pg_fmt(h, un)
+        sub = "hoje"
+        if alvo:
+            barra = min(h / alvo, 1)
+            sub = f"hoje · meta <b>{_pg_fmt(alvo, un)}</b>"
+    elif t == "soma":
+        tot = dados.total(m["id"])
+        valor = _pg_fmt(tot, un)
+        sub = "no total"
+        if alvo:
+            barra = min(tot / alvo, 1)
+            sub = f"<b>{barra * 100:.0f}%</b> da meta de {_pg_fmt(alvo, un)}"
+    elif t == "data":
+        p = dados.proxima_data(m["id"])
+        if p:
+            dias = (p[0] - _pg_hoje()).days
+            valor = "hoje! 🎉" if dias == 0 else f"{dias} dias"
+            sub = f"para <b>{p[1] or 'a viagem'}</b> · {p[0]:%d/%m/%Y}"
+        else:
+            sub = "Nenhuma data marcada"
+    elif t == "escolha":
+        a = dados.adesao(m["id"])
+        if a is not None:
+            valor = f"{a:.0f}%"
+            barra = a / 100
+            sub = "nos últimos 7 dias"
+    elif t == "recorde":
+        rec = dados.recordes(m["id"])
+        if rec:
+            valor = _pg_fmt(rec[0][1][0], un)
+            sub = f"<b>{rec[0][0]}</b> · {len(rec)} {'exercício' if len(rec) == 1 else 'exercícios'}"
+    bar = f'<div class="pg-bar"><i style="width:{barra * 100:.0f}%"></i></div>' if barra is not None else ""
+    return f'<div class="pg-kpi"><div class="pg-kl">{rotulo}</div><div class="pg-kv">{valor}</div><div class="pg-ks">{sub}</div>{bar}</div>'
+
+
+def _pg_aba_progresso(agente, cfg, banco, dados):
+    aid = agente["id"]
+    cor = cfg["cor"]
+    if not banco.remoto:
+        st.markdown('<div class="pg-aviso">🧪 Modo teste: o banco de dados ainda não foi ligado, então seus registros ficam '
+                    'só enquanto esta página estiver aberta.</div>', unsafe_allow_html=True)
+    elif banco.erro:
+        st.warning("Não consegui falar com o banco de dados agora. Tente de novo em instantes.")
+
+    st.markdown('<div class="pg-kpis">' + "".join(_pg_kpi(m, dados) for m in cfg["metricas"]) + "</div>", unsafe_allow_html=True)
+
+    c1, c2 = st.columns([1.05, 1])
+    with c1:
+        with st.container(border=True, key=f"pg_reg_{aid}"):
+            _pg_h("✍️ Registrar agora")
+            nomes = [f"{m['icone']} {m['nome']}" for m in cfg["metricas"]]
+            esc = st.selectbox("O que você quer registrar?", nomes, key=f"pg_qual_{aid}")
+            m = cfg["metricas"][nomes.index(esc)]
+            with st.form(f"pg_form_{aid}_{m['id']}", clear_on_submit=True, border=False):
+                valor = texto = None
+                data_reg = _pg_hoje()
+                if m["tipo"] == "data":
+                    texto = st.text_input(m.get("texto", "Descrição"), key=f"pg_t_{aid}_{m['id']}", placeholder="ex.: Gramado")
+                    d = st.date_input("Data da viagem", value=_pg_hoje() + _pg_td(days=30), min_value=_pg_hoje(),
+                                      format="DD/MM/YYYY", key=f"pg_d_{aid}_{m['id']}")
+                elif m["tipo"] == "escolha":
+                    op = st.radio("Como foi hoje?", list(m["opcoes"]), horizontal=True, key=f"pg_o_{aid}_{m['id']}")
+                    valor = m["opcoes"][op]
+                    texto = op
+                else:
+                    if m.get("texto"):
+                        texto = st.text_input(m["texto"], key=f"pg_t_{aid}_{m['id']}")
+                    if m.get("valor"):
+                        valor = st.number_input(m["valor"], min_value=0.0, value=0.0, step=float(m.get("passo", 1.0)),
+                                                key=f"pg_v_{aid}_{m['id']}")
+                    data_reg = st.date_input("Quando", value=_pg_hoje(), max_value=_pg_hoje(), format="DD/MM/YYYY",
+                                             key=f"pg_dd_{aid}_{m['id']}")
+                if st.form_submit_button("💾 Salvar registro", use_container_width=True):
+                    if m["tipo"] == "data":
+                        ok = bool(texto and texto.strip()) and banco.registrar(aid, m["id"], None, f"{d.isoformat()}|{texto.strip()}")
+                    elif m["tipo"] in ("ultimo", "dia", "soma", "recorde") and not valor:
+                        ok = False
+                    elif m["tipo"] == "evento" and not (texto or valor):
+                        ok = False
+                    else:
+                        ok = banco.registrar(aid, m["id"], valor, texto, data_reg)
+                    if ok:
+                        st.toast("✅ Registro salvo!")
+                        st.rerun()
+                    else:
+                        st.warning("Preencha os campos antes de salvar.")
+    with c2:
+        with st.container(border=True, key=f"pg_const_{aid}"):
+            _pg_h("🔥 Sua constância (30 dias)")
+            ativos = dados.dias_ativos()
+            hoje = _pg_hoje()
+            cel = []
+            for k in range(29, -1, -1):
+                d = hoje - _pg_td(days=k)
+                cls = ("on " if d in ativos else "") + ("hoje" if k == 0 else "")
+                cel.append(f'<span class="{cls.strip()}" title="{d:%d/%m}"></span>')
+            st.markdown(f'<div class="pg-cal">{"".join(cel)}</div>', unsafe_allow_html=True)
+            seq = dados.sequencia()
+            n_at = len([d for d in ativos if (hoje - d).days < 30])
+            st.caption(f"🔥 {seq} {'dia seguido' if seq == 1 else 'dias seguidos'} · {n_at} {'dia ativo' if n_at == 1 else 'dias ativos'} no mês")
+        with st.expander("🎯 Minhas metas"):
+            com_meta = [m for m in cfg["metricas"] if m.get("meta")]
+            for m in com_meta:
+                atual = dados.meta(m["id"]) or 0.0
+                novo = st.number_input(m["meta"], min_value=0.0, value=float(atual), step=float(m.get("passo", 1.0)),
+                                       key=f"pg_meta_{aid}_{m['id']}")
+                if novo != atual and st.button(f"Salvar meta de {m['nome'].lower()}", key=f"pg_metab_{aid}_{m['id']}"):
+                    banco.salvar_meta(aid, m["id"], novo)
+                    st.toast("🎯 Meta salva!")
+                    st.rerun()
+
+    _lim14 = _pg_hoje() - _pg_td(days=13)
+    graficos = [m for m in cfg["metricas"] if m["tipo"] in ("ultimo", "dia", "soma", "evento")
+                and len({dados._d(r) for r in dados.de(m["id"])}) >= 2
+                and (m["tipo"] == "ultimo" or sum(1 for r in dados.de(m["id"]) if dados._d(r) >= _lim14) >= 2)]
+    if graficos:
+        _pg_h("📈 Evolução")
+        cols = st.columns(min(len(graficos), 2))
+        import pandas as _pd
+        for i, m in enumerate(graficos[:4]):
+            with cols[i % len(cols)]:
+                if m["tipo"] == "ultimo":
+                    import altair as _alt
+                    serie = {dados._d(r): dados._v(r) for r in dados.de(m["id"]) if dados._v(r) is not None}
+                    df = _pd.DataFrame({"data": _pd.to_datetime(list(serie.keys())), "valor": list(serie.values())})
+                    st.caption(f"{m['icone']} {m['nome']} ({m.get('unidade', '')})")
+                    base = _alt.Chart(df).encode(
+                        x=_alt.X("data:T", title=None, axis=_alt.Axis(format="%d/%m", labelAngle=0)),
+                        y=_alt.Y("valor:Q", title=None, scale=_alt.Scale(zero=False)),
+                        tooltip=[_alt.Tooltip("data:T", format="%d/%m/%Y", title="Data"), _alt.Tooltip("valor:Q", title=m["nome"])])
+                    graf = base.mark_line(color=cor, strokeWidth=3) + base.mark_point(color=cor, filled=True, size=55)
+                    if dados.meta(m["id"]):
+                        graf = graf + _alt.Chart(_pd.DataFrame({"meta": [dados.meta(m["id"])]})).mark_rule(
+                            color="#94A3B8", strokeDash=[6, 4]).encode(y="meta:Q")
+                    st.altair_chart(graf.properties(height=220), use_container_width=True)
+                else:
+                    pdia = dados.por_dia(m["id"]) if m["tipo"] != "evento" else {}
+                    if m["tipo"] == "evento":
+                        for r in dados.de(m["id"]):
+                            pdia[dados._d(r)] = pdia.get(dados._d(r), 0) + 1
+                    ini = _pg_hoje() - _pg_td(days=13)
+                    dias = [ini + _pg_td(days=k) for k in range(14)]
+                    df = _pd.DataFrame({m["nome"]: [pdia.get(d, 0) for d in dias]}, index=[d.strftime("%d/%m") for d in dias])
+                    st.caption(f"{m['icone']} {m['nome']} · últimos 14 dias")
+                    st.bar_chart(df, color=cor, height=220)
+
+    rec = [m for m in cfg["metricas"] if m["tipo"] == "recorde" and dados.contar(m["id"])]
+    for m in rec:
+        with st.container(border=True, key=f"pg_rec_{aid}_{m['id']}"):
+            _pg_h(f"{m['icone']} {m['nome']}")
+            for nome, (v, d) in dados.recordes(m["id"])[:8]:
+                st.markdown(f"**{nome}** — {_pg_fmt(v, m.get('unidade', ''))} <span style='color:#94A3B8'>· {d:%d/%m}</span>",
+                            unsafe_allow_html=True)
+
+    _pg_h("🏅 Conquistas")
+    cards = []
+    for emo, txt, regra in cfg["conquistas"]:
+        try:
+            on = bool(regra(dados))
+        except Exception:
+            on = False
+        cards.append(f'<div class="pg-badge{" on" if on else ""}"><div class="e">{emo}</div><div class="t">{txt}</div></div>')
+    st.markdown(f'<div class="pg-badges">{"".join(cards)}</div>', unsafe_allow_html=True)
+
+    st.markdown("")
+    if st.button("🤖 Analisar meu progresso com a IA", key=f"pg_ia_{aid}", use_container_width=True, type="primary"):
+        if not dados.regs:
+            st.info("Registre algumas coisas primeiro — a análise fica muito melhor com dados.")
+        else:
+            with st.spinner("Lendo seus registros..."):
+                st.session_state[f"pg_analise_{aid}"] = _pg_ia(
+                    f"Analise o progresso desta pessoa no agente {agente['nome']} e responda em português do Brasil, "
+                    f"com no máximo 180 palavras: 1) o que está indo bem, 2) o que pode melhorar, 3) um desafio para a próxima semana. "
+                    f"Seja concreto, animado e honesto; não invente dados.\n\nRESUMO:\n{_pg_resumo(cfg, dados)}")
+    if st.session_state.get(f"pg_analise_{aid}"):
+        st.markdown(f'<div class="pg-card">{st.session_state[f"pg_analise_{aid}"]}</div>', unsafe_allow_html=True)
+
+    if dados.regs:
+        with st.expander(f"🗂️ Histórico ({len(dados.regs)} registros)"):
+            nomes_m = {m["id"]: f"{m['icone']} {m['nome']}" for m in cfg["metricas"]}
+            for r in list(reversed(dados.regs))[:30]:
+                m = next((x for x in cfg["metricas"] if x["id"] == r["metrica"]), {})
+                txt = str(r.get("texto") or "")
+                if m.get("tipo") == "data" and "|" in txt:
+                    dd, dest = txt.split("|", 1)
+                    txt = f"{dest} em {_pg_date.fromisoformat(dd):%d/%m/%Y}"
+                val = _pg_fmt(dados._v(r), m.get("unidade", "")) if dados._v(r) is not None and m.get("tipo") != "escolha" else ""
+                a, b = st.columns([6, 1])
+                a.markdown(f"<span style='color:#94A3B8'>{dados._d(r):%d/%m}</span> · **{nomes_m.get(r['metrica'], r['metrica'])}** "
+                           f"{val} {txt}", unsafe_allow_html=True)
+                if b.button("🗑️", key=f"pg_del_{aid}_{r['id']}", help="Apagar este registro"):
+                    banco.apagar_registro(r["id"])
+                    st.rerun()
+
+
+def _pg_resumo(cfg, dados):
+    linhas = []
+    for m in cfg["metricas"]:
+        un = m.get("unidade", "")
+        t = m["tipo"]
+        if not dados.contar(m["id"]) and t != "data":
+            continue
+        if t == "evento":
+            ult = [r.get("texto") for r in dados.de(m["id"]) if r.get("texto")][-3:]
+            linhas.append(f"- {m['nome']}: {dados.contar(m['id'])} no total, {dados.contar_semana(m['id'])} nesta semana"
+                          + (f"; últimos: {', '.join(ult)}" if ult else ""))
+        elif t == "ultimo":
+            linhas.append(f"- {m['nome']}: começou em {_pg_fmt(dados.primeiro(m['id']), un)}, agora {_pg_fmt(dados.ultimo(m['id']), un)}"
+                          + (f", meta {_pg_fmt(dados.meta(m['id']), un)}" if dados.meta(m["id"]) else ""))
+        elif t == "dia":
+            linhas.append(f"- {m['nome']}: hoje {_pg_fmt(dados.hoje(m['id']), un)}, melhor dia {_pg_fmt(dados.melhor_dia(m['id']), un)}"
+                          + (f", meta {_pg_fmt(dados.meta(m['id']), un)}/dia" if dados.meta(m["id"]) else ""))
+        elif t == "soma":
+            linhas.append(f"- {m['nome']}: {_pg_fmt(dados.total(m['id']), un)}" + (f" de {_pg_fmt(dados.meta(m['id']), un)}" if dados.meta(m["id"]) else ""))
+        elif t == "data":
+            p = dados.proxima_data(m["id"])
+            if p:
+                linhas.append(f"- {m['nome']}: {p[1]} em {(p[0] - _pg_hoje()).days} dias ({p[0]:%d/%m/%Y})")
+        elif t == "escolha":
+            a = dados.adesao(m["id"])
+            if a is not None:
+                linhas.append(f"- {m['nome']}: {a:.0f}% nos últimos 7 dias")
+        elif t == "recorde":
+            linhas.append(f"- {m['nome']}: " + "; ".join(f"{n} {_pg_fmt(v, un)}" for n, (v, _) in dados.recordes(m["id"])[:5]))
+    linhas.append(f"- Sequência atual: {dados.sequencia()} dias seguidos registrando")
+    return "\n".join(linhas) if linhas else "Ainda sem registros."
+
+
+def _pg_ia(prompt, json_saida=False):
+    try:
+        from groq import Groq as _G
+        cli = _G(api_key=st.session_state.get("sa_api_key", ""))
+        r = cli.chat.completions.create(
+            model="openai/gpt-oss-120b", temperature=0.8 if json_saida else 0.5,
+            messages=[{"role": "system", "content": "Você é um coach brasileiro, caloroso e preciso. Nunca invente dados."},
+                      {"role": "user", "content": prompt}],
+            **({"response_format": {"type": "json_object"}} if json_saida else {}))
+        return r.choices[0].message.content or ""
+    except Exception as e:
+        return f"⚠️ Não consegui falar com a IA agora ({str(e)[:120]})."
+
+
+def _pg_gerar_mensagens(agente, cfg, dados, tipos, tom, qtd, nome):
+    prompt = (
+        f"Escreva {qtd} mensagens curtas de WhatsApp para {nome}, que usa o agente \"{agente['nome']}\" do Super Agente IA.\n"
+        f"Tipos de mensagem (alterne entre eles): {', '.join(tipos)}.\n"
+        f"Tom: {tom}.\n"
+        f"Progresso atual da pessoa (use só se fizer sentido, sem inventar números):\n{_pg_resumo(cfg, dados)}\n\n"
+        "REGRAS: cada mensagem com no máximo 280 caracteres; comece algumas pelo primeiro nome; use no máximo 2 emojis; "
+        "pode usar *negrito* do WhatsApp; nada de links; nada de promessas de resultado; nada de conselho médico ou financeiro "
+        "específico; todas diferentes entre si; em português do Brasil.\n"
+        'Responda SOMENTE com JSON: {"mensagens": ["...", "..."]}'
+    )
+    txt = _pg_ia(prompt, json_saida=True)
+    try:
+        ini, fim = txt.find("{"), txt.rfind("}")
+        lista = _pg_json.loads(txt[ini:fim + 1]).get("mensagens", [])
+        lista = [str(x).strip()[:500] for x in lista if str(x).strip()]
+        return lista[:qtd], ""
+    except Exception:
+        return [], txt if txt.startswith("⚠️") else "A IA não devolveu as mensagens no formato certo. Tente de novo."
+
+
+def _pg_tel_ok(t):
+    d = re.sub(r"\D", "", t or "")
+    if len(d) in (10, 11):
+        d = "55" + d
+    return d if len(d) in (12, 13) and d.startswith("55") else None
+
+
+def _pg_zap(mensagens, hora="09:00"):
+    bol = "".join(f'<div class="b">{html.escape(m)}<div class="h">{hora} ✓✓</div></div>' for m in mensagens)
+    return f'<div class="pg-zap"><div class="top">🤖 Meus Agentes IA</div>{bol}</div>'
+
+
+
+# Arquivos de configuração embutidos (baixados pela aba Mensagens enquanto o banco não estiver ligado)
+_PG_SQL = '-- ════════════════════════════════════════════════════════════════════\n-- SUPER AGENTE · banco de dados (Supabase)\n-- Cole tudo no Supabase → SQL Editor → New query → Run.\n-- Pode rodar de novo sem perder dados (cria só o que falta).\n-- ════════════════════════════════════════════════════════════════════\n\n-- Pessoas (o id é um código tirado da chave Groq; a chave em si nunca é guardada)\ncreate table if not exists ma_usuarios (\n  id               text primary key,\n  nome             text,\n  telefone         text,\n  consentimento_em timestamptz,\n  saiu_em          timestamptz,\n  criado_em        timestamptz not null default now()\n);\n\n-- Registros de progresso (peso, treino, viagem, etc.)\ncreate table if not exists ma_progresso (\n  id         bigserial primary key,\n  usuario_id text not null references ma_usuarios(id) on delete cascade,\n  agente     text not null,\n  metrica    text not null,\n  valor      numeric,\n  texto      text,\n  data       date not null default (now() at time zone \'America/Sao_Paulo\')::date,\n  criado_em  timestamptz not null default now()\n);\ncreate index if not exists ma_progresso_busca on ma_progresso (usuario_id, agente, data);\n\n-- Metas da pessoa em cada agente\ncreate table if not exists ma_metas (\n  usuario_id text not null references ma_usuarios(id) on delete cascade,\n  agente     text not null,\n  metrica    text not null,\n  alvo       numeric,\n  texto      text,\n  primary key (usuario_id, agente, metrica)\n);\n\n-- Programações de mensagens\ncreate table if not exists ma_programas (\n  id            bigserial primary key,\n  usuario_id    text not null references ma_usuarios(id) on delete cascade,\n  agente        text not null,\n  nome          text not null,\n  tipos         text[] not null default \'{}\',\n  tom           text,\n  frequencia    text not null check (frequencia in (\'diaria\', \'dias\', \'intervalo\')),\n  dias          int[] not null default \'{}\',      -- 0 = domingo … 6 = sábado\n  intervalo     int not null default 1,           -- a cada N dias\n  hora          time not null,\n  ativo         boolean not null default true,\n  proximo_envio timestamptz,\n  criado_em     timestamptz not null default now()\n);\ncreate index if not exists ma_programas_devidos on ma_programas (ativo, proximo_envio);\n\n-- Mensagens prontas, na ordem em que vão sair\ncreate table if not exists ma_fila (\n  id          bigserial primary key,\n  programa_id bigint not null references ma_programas(id) on delete cascade,\n  ordem       int not null default 0,\n  texto       text not null,\n  enviado_em  timestamptz\n);\ncreate index if not exists ma_fila_proxima on ma_fila (programa_id, enviado_em, ordem);\n\n-- Histórico do que foi enviado\ncreate table if not exists ma_envios (\n  id          bigserial primary key,\n  programa_id bigint references ma_programas(id) on delete set null,\n  usuario_id  text references ma_usuarios(id) on delete cascade,\n  telefone    text,\n  texto       text,\n  status      text not null default \'pendente\',   -- pendente, enviado, erro\n  erro        text,\n  enviado_em  timestamptz not null default now()\n);\ncreate index if not exists ma_envios_usuario on ma_envios (usuario_id, enviado_em desc);\n\n-- Segurança: ninguém de fora lê as tabelas. Só o app e o n8n, com a chave secreta (service_role).\nalter table ma_usuarios  enable row level security;\nalter table ma_progresso enable row level security;\nalter table ma_metas     enable row level security;\nalter table ma_programas enable row level security;\nalter table ma_fila      enable row level security;\nalter table ma_envios    enable row level security;\n\n-- ── Próximo horário de envio (no fuso de Brasília) ───────────────────\ncreate or replace function ma_calc_proximo(\n  p_freq text, p_dias int[], p_intervalo int, p_hora time,\n  p_depois timestamptz default now(), p_inicial boolean default true)\nreturns timestamptz language plpgsql stable as $$\ndeclare\n  v_local timestamp := p_depois at time zone \'America/Sao_Paulo\';\n  v_dia   date      := v_local::date;\n  v_cand  timestamp;\n  k       int;\nbegin\n  if p_freq = \'intervalo\' and not p_inicial then\n    -- depois de um envio: pula N dias e manda no horário escolhido\n    return ((v_dia + greatest(coalesce(p_intervalo, 1), 1)) + p_hora) at time zone \'America/Sao_Paulo\';\n  end if;\n  for k in 0..14 loop\n    v_cand := (v_dia + k) + p_hora;\n    if v_cand > v_local and (\n         p_freq in (\'diaria\', \'intervalo\')\n         or (p_freq = \'dias\' and extract(dow from (v_dia + k))::int = any(p_dias))\n       ) then\n      return v_cand at time zone \'America/Sao_Paulo\';\n    end if;\n  end loop;\n  return null;   -- \'dias\' sem nenhum dia marcado\nend $$;\n\n-- ── Chamado pelo n8n a cada 5 minutos ────────────────────────────────\n-- Devolve as mensagens que já passaram da hora, marca como pendentes e agenda a próxima.\ncreate or replace function ma_pegar_mensagens_devidas(p_limite int default 50)\nreturns table (envio_id bigint, telefone text, texto text)\nlanguage plpgsql security definer set search_path = public as $$\ndeclare\n  r       record;\n  v_fila  record;\n  v_texto text;\n  v_envio bigint;\nbegin\n  for r in\n    select p.*, u.telefone as tel, u.nome as unome\n      from ma_programas p\n      join ma_usuarios u on u.id = p.usuario_id\n     where p.ativo\n       and p.proximo_envio <= now()\n       and u.telefone is not null and u.telefone <> \'\'\n       and u.consentimento_em is not null\n       and u.saiu_em is null\n     order by p.proximo_envio\n     limit p_limite\n     for update of p skip locked\n  loop\n    select f.* into v_fila\n      from ma_fila f\n     where f.programa_id = r.id and f.enviado_em is null\n     order by f.ordem, f.id\n     limit 1\n     for update skip locked;\n\n    if found then\n      v_texto := v_fila.texto;\n      update ma_fila set enviado_em = now() where id = v_fila.id;\n      update ma_programas\n         set proximo_envio = ma_calc_proximo(r.frequencia, r.dias, r.intervalo, r.hora, now(), false)\n       where id = r.id;\n    else\n      -- acabaram as mensagens prontas: avisa uma vez e pausa a programação\n      v_texto := \'Oi, \' || coalesce(split_part(r.unome, \' \', 1), \'\') ||\n                 \'! Suas mensagens de "\' || r.nome || \'" acabaram. \' ||\n                 \'Abra o Super Agente para gerar novas e continuar recebendo. 💚\';\n      update ma_programas set ativo = false, proximo_envio = null where id = r.id;\n    end if;\n\n    insert into ma_envios (programa_id, usuario_id, telefone, texto)\n         values (r.id, r.usuario_id, r.tel, v_texto)\n      returning id into v_envio;\n\n    envio_id := v_envio; telefone := r.tel; texto := v_texto;\n    return next;\n  end loop;\nend $$;\n\n-- ── O n8n avisa se a mensagem saiu ou deu erro ────────────────────────\ncreate or replace function ma_confirmar_envio(p_envio_id bigint, p_ok boolean, p_erro text default null)\nreturns void language sql security definer set search_path = public as $$\n  update ma_envios\n     set status = case when p_ok then \'enviado\' else \'erro\' end,\n         erro   = case when p_ok then null else left(p_erro, 500) end\n   where id = p_envio_id;\n$$;\n\n-- ── A pessoa respondeu SAIR no WhatsApp ───────────────────────────────\ncreate or replace function ma_sair_por_telefone(p_telefone text)\nreturns int language plpgsql security definer set search_path = public as $$\ndeclare v_n int;\nbegin\n  update ma_usuarios set saiu_em = now()\n   where regexp_replace(telefone, \'\\D\', \'\', \'g\') = regexp_replace(p_telefone, \'\\D\', \'\', \'g\');\n  get diagnostics v_n = row_count;\n  update ma_programas set ativo = false\n   where usuario_id in (select id from ma_usuarios\n                         where regexp_replace(telefone, \'\\D\', \'\', \'g\') = regexp_replace(p_telefone, \'\\D\', \'\', \'g\'));\n  return v_n;\nend $$;\n\n-- Só o service_role (app e n8n) pode chamar as funções\nrevoke all on function ma_pegar_mensagens_devidas(int)               from public, anon, authenticated;\nrevoke all on function ma_confirmar_envio(bigint, boolean, text)     from public, anon, authenticated;\nrevoke all on function ma_sair_por_telefone(text)                    from public, anon, authenticated;\n'
+_PG_N8N_ENVIO = '{\n  "name": "Super Agente · Mensagens programadas",\n  "nodes": [\n    {\n      "parameters": {\n        "content": "## Super Agente · mensagens programadas\\n1. Abra **⚙️ Configuração** e troque os 5 valores (Supabase e Evolution).\\n2. Salve e **ative** o fluxo (botão Active).\\n\\nA cada 5 minutos ele pega no Supabase as mensagens que já passaram da hora, envia uma a uma no WhatsApp (4 segundos entre cada) e marca se saiu ou deu erro.",\n        "height": 260,\n        "width": 420\n      },\n      "id": "e037512f-93f8-44a0-bd56-5b3bd15df96b",\n      "name": "Leia-me",\n      "type": "n8n-nodes-base.stickyNote",\n      "typeVersion": 1,\n      "position": [\n        -40,\n        -60\n      ]\n    },\n    {\n      "parameters": {\n        "rule": {\n          "interval": [\n            {\n              "field": "minutes",\n              "minutesInterval": 5\n            }\n          ]\n        }\n      },\n      "id": "f1a3af8f-1579-4480-ba69-5ee1fee977e6",\n      "name": "⏰ A cada 5 minutos",\n      "type": "n8n-nodes-base.scheduleTrigger",\n      "typeVersion": 1.2,\n      "position": [\n        0,\n        300\n      ]\n    },\n    {\n      "parameters": {\n        "mode": "manual",\n        "assignments": {\n          "assignments": [\n            {\n              "id": "e5c09bee-7c91-4e27-bfc5-b1da4c7f8b76",\n              "name": "supabase_url",\n              "value": "https://SEU-PROJETO.supabase.co",\n              "type": "string"\n            },\n            {\n              "id": "1faf70ca-4271-486d-8501-ca7a0c7e6aae",\n              "name": "supabase_key",\n              "value": "COLE_AQUI_A_SERVICE_ROLE_KEY",\n              "type": "string"\n            },\n            {\n              "id": "bac3bcbb-0702-44e2-87f7-294fa00b92d7",\n              "name": "evolution_url",\n              "value": "https://SUA-EVOLUTION.up.railway.app",\n              "type": "string"\n            },\n            {\n              "id": "62b4df6a-40ed-4cdc-afc8-8b7bdc49bab6",\n              "name": "evolution_key",\n              "value": "COLE_AQUI_A_APIKEY_DA_EVOLUTION",\n              "type": "string"\n            },\n            {\n              "id": "6d5ca59c-6d82-432d-8747-bff2f6da847f",\n              "name": "instancia",\n              "value": "NOME_DA_INSTANCIA",\n              "type": "string"\n            }\n          ]\n        },\n        "options": {}\n      },\n      "id": "157b51e3-ae97-4ab7-8126-ca0118ec9ba2",\n      "name": "⚙️ Configuração",\n      "type": "n8n-nodes-base.set",\n      "typeVersion": 3.4,\n      "position": [\n        200,\n        300\n      ]\n    },\n    {\n      "parameters": {\n        "method": "POST",\n        "url": "={{ $json.supabase_url }}/rest/v1/rpc/ma_pegar_mensagens_devidas",\n        "sendHeaders": true,\n        "headerParameters": {\n          "parameters": [\n            {\n              "name": "apikey",\n              "value": "={{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            },\n            {\n              "name": "Authorization",\n              "value": "=Bearer {{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            }\n          ]\n        },\n        "sendBody": true,\n        "specifyBody": "json",\n        "jsonBody": "{\\"p_limite\\": 50}",\n        "options": {}\n      },\n      "id": "757d06b1-2be5-4a2f-a971-46e400839860",\n      "name": "📥 Buscar mensagens da hora",\n      "type": "n8n-nodes-base.httpRequest",\n      "typeVersion": 4.2,\n      "position": [\n        420,\n        300\n      ]\n    },\n    {\n      "parameters": {\n        "method": "POST",\n        "url": "={{ $(\'⚙️ Configuração\').first().json.evolution_url }}/message/sendText/{{ $(\'⚙️ Configuração\').first().json.instancia }}",\n        "sendHeaders": true,\n        "headerParameters": {\n          "parameters": [\n            {\n              "name": "apikey",\n              "value": "={{ $(\'⚙️ Configuração\').first().json.evolution_key }}"\n            }\n          ]\n        },\n        "sendBody": true,\n        "specifyBody": "json",\n        "jsonBody": "={{ JSON.stringify({ number: $json.telefone, text: $json.texto }) }}",\n        "options": {\n          "batching": {\n            "batch": {\n              "batchSize": 1,\n              "batchInterval": 4000\n            }\n          }\n        }\n      },\n      "id": "2832525a-dca0-42bb-8a31-c80e4b9eaf87",\n      "name": "📲 Enviar no WhatsApp",\n      "type": "n8n-nodes-base.httpRequest",\n      "typeVersion": 4.2,\n      "position": [\n        660,\n        300\n      ],\n      "onError": "continueErrorOutput"\n    },\n    {\n      "parameters": {\n        "method": "POST",\n        "url": "={{ $(\'⚙️ Configuração\').first().json.supabase_url }}/rest/v1/rpc/ma_confirmar_envio",\n        "sendHeaders": true,\n        "headerParameters": {\n          "parameters": [\n            {\n              "name": "apikey",\n              "value": "={{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            },\n            {\n              "name": "Authorization",\n              "value": "=Bearer {{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            }\n          ]\n        },\n        "sendBody": true,\n        "specifyBody": "json",\n        "jsonBody": "={{ JSON.stringify({ p_envio_id: $(\'📥 Buscar mensagens da hora\').item.json.envio_id, p_ok: true }) }}",\n        "options": {}\n      },\n      "id": "7ff907c5-fcdd-4de4-90ad-79fa52fc153d",\n      "name": "✅ Marcar como enviada",\n      "type": "n8n-nodes-base.httpRequest",\n      "typeVersion": 4.2,\n      "position": [\n        900,\n        200\n      ]\n    },\n    {\n      "parameters": {\n        "method": "POST",\n        "url": "={{ $(\'⚙️ Configuração\').first().json.supabase_url }}/rest/v1/rpc/ma_confirmar_envio",\n        "sendHeaders": true,\n        "headerParameters": {\n          "parameters": [\n            {\n              "name": "apikey",\n              "value": "={{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            },\n            {\n              "name": "Authorization",\n              "value": "=Bearer {{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            }\n          ]\n        },\n        "sendBody": true,\n        "specifyBody": "json",\n        "jsonBody": "={{ JSON.stringify({ p_envio_id: $(\'📥 Buscar mensagens da hora\').item.json.envio_id, p_ok: false, p_erro: JSON.stringify($json.error || $json).slice(0, 400) }) }}",\n        "options": {}\n      },\n      "id": "81fbde6d-df35-4763-95f5-d74f35f07367",\n      "name": "⚠️ Marcar erro",\n      "type": "n8n-nodes-base.httpRequest",\n      "typeVersion": 4.2,\n      "position": [\n        900,\n        420\n      ]\n    }\n  ],\n  "connections": {\n    "⏰ A cada 5 minutos": {\n      "main": [\n        [\n          {\n            "node": "⚙️ Configuração",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    },\n    "⚙️ Configuração": {\n      "main": [\n        [\n          {\n            "node": "📥 Buscar mensagens da hora",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    },\n    "📥 Buscar mensagens da hora": {\n      "main": [\n        [\n          {\n            "node": "📲 Enviar no WhatsApp",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    },\n    "📲 Enviar no WhatsApp": {\n      "main": [\n        [\n          {\n            "node": "✅ Marcar como enviada",\n            "type": "main",\n            "index": 0\n          }\n        ],\n        [\n          {\n            "node": "⚠️ Marcar erro",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    }\n  },\n  "settings": {\n    "executionOrder": "v1",\n    "timezone": "America/Sao_Paulo"\n  },\n  "pinData": {}\n}'
+_PG_N8N_SAIR = '{\n  "name": "Super Agente · Responder SAIR",\n  "nodes": [\n    {\n      "parameters": {\n        "content": "## Super Agente · responder SAIR\\nQuando alguém responde **SAIR** no WhatsApp, este fluxo desliga as mensagens dessa pessoa e confirma.\\n\\n1. Troque os valores em **⚙️ Configuração**.\\n2. Ative o fluxo e copie a **Production URL** do primeiro bloco.\\n3. Na Evolution API, coloque essa URL como webhook da instância (evento MESSAGES_UPSERT).\\n\\nSe a sua instância já manda o webhook para outro fluxo (ex.: atendimento), me avise que eu junto os dois.",\n        "height": 300,\n        "width": 440\n      },\n      "id": "b9c94963-09ac-4d70-ab43-aa14eb115b89",\n      "name": "Leia-me",\n      "type": "n8n-nodes-base.stickyNote",\n      "typeVersion": 1,\n      "position": [\n        -40,\n        -60\n      ]\n    },\n    {\n      "parameters": {\n        "httpMethod": "POST",\n        "path": "super-agente-sair",\n        "options": {}\n      },\n      "id": "8a7cabf5-a92a-4599-b083-c1729b3088d1",\n      "name": "📩 Mensagem recebida (Evolution)",\n      "type": "n8n-nodes-base.webhook",\n      "typeVersion": 2,\n      "position": [\n        0,\n        300\n      ],\n      "webhookId": "5689ac90-078b-4a53-9472-fd90a55524d1"\n    },\n    {\n      "parameters": {\n        "mode": "manual",\n        "assignments": {\n          "assignments": [\n            {\n              "id": "e5c09bee-7c91-4e27-bfc5-b1da4c7f8b76",\n              "name": "supabase_url",\n              "value": "https://SEU-PROJETO.supabase.co",\n              "type": "string"\n            },\n            {\n              "id": "1faf70ca-4271-486d-8501-ca7a0c7e6aae",\n              "name": "supabase_key",\n              "value": "COLE_AQUI_A_SERVICE_ROLE_KEY",\n              "type": "string"\n            },\n            {\n              "id": "bac3bcbb-0702-44e2-87f7-294fa00b92d7",\n              "name": "evolution_url",\n              "value": "https://SUA-EVOLUTION.up.railway.app",\n              "type": "string"\n            },\n            {\n              "id": "62b4df6a-40ed-4cdc-afc8-8b7bdc49bab6",\n              "name": "evolution_key",\n              "value": "COLE_AQUI_A_APIKEY_DA_EVOLUTION",\n              "type": "string"\n            },\n            {\n              "id": "6d5ca59c-6d82-432d-8747-bff2f6da847f",\n              "name": "instancia",\n              "value": "NOME_DA_INSTANCIA",\n              "type": "string"\n            }\n          ]\n        },\n        "options": {}\n      },\n      "id": "ec144336-45e0-44a2-8709-c14b621816b3",\n      "name": "⚙️ Configuração",\n      "type": "n8n-nodes-base.set",\n      "typeVersion": 3.4,\n      "position": [\n        220,\n        300\n      ]\n    },\n    {\n      "parameters": {\n        "conditions": {\n          "options": {\n            "caseSensitive": false,\n            "leftValue": "",\n            "typeValidation": "loose",\n            "version": 2\n          },\n          "conditions": [\n            {\n              "id": "c5e1b840-92fa-45e3-ad1e-71397710f2ff",\n              "leftValue": "={{ ($(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.message.conversation || $(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.message.extendedTextMessage?.text || \'\').trim().toUpperCase() }}",\n              "rightValue": "SAIR",\n              "operator": {\n                "type": "string",\n                "operation": "equals"\n              }\n            },\n            {\n              "id": "946e272e-986f-4a4d-ba59-9f4a301cdaf2",\n              "leftValue": "={{ $(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.key.fromMe }}",\n              "rightValue": false,\n              "operator": {\n                "type": "boolean",\n                "operation": "false",\n                "singleValue": true\n              }\n            }\n          ],\n          "combinator": "and"\n        },\n        "options": {}\n      },\n      "id": "7d96cbd8-ab8f-47ea-813c-f282d4dcc156",\n      "name": "É SAIR?",\n      "type": "n8n-nodes-base.if",\n      "typeVersion": 2.2,\n      "position": [\n        440,\n        300\n      ]\n    },\n    {\n      "parameters": {\n        "method": "POST",\n        "url": "={{ $(\'⚙️ Configuração\').first().json.supabase_url }}/rest/v1/rpc/ma_sair_por_telefone",\n        "sendHeaders": true,\n        "headerParameters": {\n          "parameters": [\n            {\n              "name": "apikey",\n              "value": "={{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            },\n            {\n              "name": "Authorization",\n              "value": "=Bearer {{ $(\'⚙️ Configuração\').first().json.supabase_key }}"\n            }\n          ]\n        },\n        "sendBody": true,\n        "specifyBody": "json",\n        "jsonBody": "={{ JSON.stringify({ p_telefone: $(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.key.remoteJid.split(\'@\')[0] }) }}",\n        "options": {}\n      },\n      "id": "d0979dd4-9194-4598-8986-5be9b724a8a4",\n      "name": "🚫 Parar mensagens",\n      "type": "n8n-nodes-base.httpRequest",\n      "typeVersion": 4.2,\n      "position": [\n        680,\n        240\n      ]\n    },\n    {\n      "parameters": {\n        "method": "POST",\n        "url": "={{ $(\'⚙️ Configuração\').first().json.evolution_url }}/message/sendText/{{ $(\'⚙️ Configuração\').first().json.instancia }}",\n        "sendHeaders": true,\n        "headerParameters": {\n          "parameters": [\n            {\n              "name": "apikey",\n              "value": "={{ $(\'⚙️ Configuração\').first().json.evolution_key }}"\n            }\n          ]\n        },\n        "sendBody": true,\n        "specifyBody": "json",\n        "jsonBody": "={{ JSON.stringify({ number: $(\'📩 Mensagem recebida (Evolution)\').item.json.body.data.key.remoteJid.split(\'@\')[0], text: \'Pronto! Você não vai mais receber mensagens programadas do Meus Agentes IA. Para voltar, é só ativar de novo no Super Agente. 💚\' }) }}",\n        "options": {}\n      },\n      "id": "103c5141-52e5-43a5-a75c-b4d2fc5a2af8",\n      "name": "💬 Confirmar para a pessoa",\n      "type": "n8n-nodes-base.httpRequest",\n      "typeVersion": 4.2,\n      "position": [\n        920,\n        240\n      ]\n    }\n  ],\n  "connections": {\n    "📩 Mensagem recebida (Evolution)": {\n      "main": [\n        [\n          {\n            "node": "⚙️ Configuração",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    },\n    "⚙️ Configuração": {\n      "main": [\n        [\n          {\n            "node": "É SAIR?",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    },\n    "É SAIR?": {\n      "main": [\n        [\n          {\n            "node": "🚫 Parar mensagens",\n            "type": "main",\n            "index": 0\n          }\n        ],\n        []\n      ]\n    },\n    "🚫 Parar mensagens": {\n      "main": [\n        [\n          {\n            "node": "💬 Confirmar para a pessoa",\n            "type": "main",\n            "index": 0\n          }\n        ]\n      ]\n    }\n  },\n  "settings": {\n    "executionOrder": "v1",\n    "timezone": "America/Sao_Paulo"\n  },\n  "pinData": {}\n}'
+
+
+def _pg_kit_dono():
+    with st.expander("🛠️ Para o dono do app: ligar o banco e o WhatsApp"):
+        st.markdown(
+            "1. Crie um projeto grátis em **supabase.com** → *SQL Editor* → cole o arquivo **SQL** abaixo → *Run*.\n"
+            "2. Em *Project Settings → API*, copie a **Project URL** e a chave **service_role**.\n"
+            "3. No Streamlit Cloud → *Settings → Secrets*, cole:\n"
+            "   `SUPABASE_URL = \"https://seu-projeto.supabase.co\"` e `SUPABASE_KEY = \"a-chave-service_role\"`.\n"
+            "4. No n8n, importe os dois fluxos abaixo, troque os 5 valores do bloco **⚙️ Configuração** e ative.\n"
+            "5. No fluxo do SAIR, copie a *Production URL* e coloque como webhook da instância na Evolution (MESSAGES_UPSERT).\n\n"
+            "Depois disso este quadro some e as mensagens começam a sair.")
+        a, b, c = st.columns(3)
+        a.download_button("🗄️ SQL do Supabase", _PG_SQL, "supabase_super_agente.sql", "text/plain", use_container_width=True, key="pg_kit_sql")
+        b.download_button("📲 Fluxo de envio (n8n)", _PG_N8N_ENVIO, "n8n_mensagens_programadas.json", "application/json", use_container_width=True, key="pg_kit_n1")
+        c.download_button("🚫 Fluxo do SAIR (n8n)", _PG_N8N_SAIR, "n8n_responder_sair.json", "application/json", use_container_width=True, key="pg_kit_n2")
+
+
+def _pg_aba_mensagens(agente, cfg, banco, dados, progs):
+    aid = agente["id"]
+    nome = st.session_state.get("sa_usuario", "") or ""
+    if not banco.remoto:
+        st.markdown('<div class="pg-aviso">🧪 Modo teste: as mensagens só passam a sair de verdade quando o banco de dados '
+                    'e o envio pelo WhatsApp forem ligados. Você já pode montar e ver a prévia.</div>', unsafe_allow_html=True)
+        _pg_kit_dono()
+    u = banco.usuario() or {}
+    tel = u.get("telefone") or ""
+    ativo_tel = bool(tel and u.get("consentimento_em") and not u.get("saiu_em"))
+
+    with st.container(border=True, key=f"msg_tel_{aid}"):
+        if ativo_tel and not st.session_state.get(f"msg_trocar_{aid}"):
+            a, b = st.columns([4, 1.3])
+            with a:
+                _pg_h("📱 WhatsApp conectado")
+                st.markdown(f"+{tel[:2]} ({tel[2:4]}) {tel[4:-4]}-{tel[-4:]} · para parar, responda **SAIR** no WhatsApp.")
+            if b.button("Trocar número", key=f"msg_troca_{aid}"):
+                st.session_state[f"msg_trocar_{aid}"] = True
+                st.rerun()
+        else:
+            _pg_h("📱 Receba no seu WhatsApp")
+            if u.get("saiu_em"):
+                st.caption("Você tinha pedido para parar as mensagens. Para voltar, confirme seu número abaixo.")
+            with st.form(f"msg_ftel_{aid}", border=False):
+                novo = st.text_input("Seu WhatsApp com DDD", value=tel[2:] if tel else "", placeholder="ex.: 11 98765-4321",
+                                     key=f"msg_teln_{aid}")
+                ok_c = st.checkbox("Aceito receber mensagens do Meus Agentes IA no WhatsApp. Posso parar quando quiser "
+                                   "respondendo SAIR.", key=f"msg_cons_{aid}")
+                if st.form_submit_button("✅ Salvar meu número", use_container_width=True):
+                    t = _pg_tel_ok(novo)
+                    if not t:
+                        st.warning("Número inválido. Use o DDD + número, ex.: 11 98765-4321.")
+                    elif not ok_c:
+                        st.warning("Marque a caixa de autorização para receber as mensagens.")
+                    elif banco.salvar_telefone(t, True):
+                        st.session_state.pop(f"msg_trocar_{aid}", None)
+                        st.toast("📱 Número salvo!")
+                        st.rerun()
+                    else:
+                        st.error("Não consegui salvar agora. Tente de novo.")
+
+    _pg_h("✨ Nova programação")
+    c1, c2 = st.columns([1.25, 1])
+    with c1:
+        tipos = st.multiselect("Que tipo de mensagem você quer receber?", cfg["msg_tipos"] + ["🔥 Motivação do dia"],
+                               default=cfg["msg_tipos"][:2], key=f"msg_tipos_{aid}")
+        freq_lbl = st.segmented_control("Com que frequência?", ["Todo dia", "Dias da semana", "A cada X dias"],
+                                        default="Todo dia", key=f"msg_freq_{aid}") or "Todo dia"
+        freq = {"Todo dia": "diaria", "Dias da semana": "dias", "A cada X dias": "intervalo"}[freq_lbl]
+        dias, intervalo = [], 1
+        if freq == "dias":
+            esc = st.pills("Quais dias?", _PG_DIAS, selection_mode="multi", default=["Seg", "Qua", "Sex"], key=f"msg_dias_{aid}") or []
+            dias = [_PG_DIAS.index(x) for x in esc]
+        elif freq == "intervalo":
+            intervalo = st.number_input("A cada quantos dias?", min_value=2, max_value=30, value=3, key=f"msg_int_{aid}")
+        a, b = st.columns(2)
+        hora = a.time_input("Horário", value=_pg_time(9, 0), step=900, key=f"msg_hora_{aid}")
+        tom = b.selectbox("Tom", _PG_TONS, key=f"msg_tom_{aid}")
+        qtd = st.segmented_control("Quantas mensagens preparar agora?", [7, 14, 21, 30], default=14, key=f"msg_qtd_{aid}") or 14
+        proximo = _pg_calc_proximo(freq, dias, intervalo, hora)
+        st.caption(f"📅 Primeiro envio: **{_pg_quando(proximo)}**" if proximo else "Escolha pelo menos um dia da semana.")
+    with c2:
+        amostra = st.session_state.get(f"msg_amostra_{aid}") or [
+            f"Oi, {nome.split(' ')[0] if nome else 'tudo bem'}! 👋 Aqui é o seu {agente['nome']}.",
+            "Clique em “Ver exemplo” para a IA escrever uma mensagem do jeito que você escolheu."]
+        st.markdown(_pg_zap(amostra, hora.strftime("%H:%M")), unsafe_allow_html=True)
+        if st.button("👀 Ver exemplo", key=f"msg_ex_{aid}", use_container_width=True):
+            if not tipos:
+                st.warning("Escolha pelo menos um tipo de mensagem.")
+            else:
+                with st.spinner("Escrevendo um exemplo..."):
+                    ms, err = _pg_gerar_mensagens(agente, cfg, dados, tipos, tom, 2, nome)
+                if ms:
+                    st.session_state[f"msg_amostra_{aid}"] = ms
+                    st.rerun()
+                else:
+                    st.warning(err)
+
+    if st.button("🚀 Ativar programação", key=f"msg_ativar_{aid}", use_container_width=True, type="primary",
+                 disabled=not (tipos and proximo)):
+        if not banco.remoto:
+            st.info("🧪 Modo teste: a programação foi montada, mas só passa a valer quando o banco de dados for ligado.")
+        if not ativo_tel and banco.remoto:
+            st.warning("Primeiro salve seu número de WhatsApp aqui em cima.")
+        else:
+            with st.spinner(f"A IA está preparando {qtd} mensagens para você..."):
+                ms, err = _pg_gerar_mensagens(agente, cfg, dados, tipos, tom, qtd, nome)
+            if not ms:
+                st.warning(err)
+            else:
+                nome_prog = tipos[0].split(" ", 1)[-1] + (f" + {len(tipos) - 1}" if len(tipos) > 1 else "")
+                pid = banco.criar_programa({"agente": aid, "nome": nome_prog, "tipos": tipos, "tom": tom, "frequencia": freq,
+                                            "dias": dias, "intervalo": int(intervalo), "hora": hora.strftime("%H:%M"),
+                                            "ativo": True, "proximo_envio": proximo.isoformat()}, ms)
+                if pid:
+                    st.session_state.pop(f"msg_amostra_{aid}", None)
+                    st.toast(f"🚀 Programação ativada! Primeiro envio {_pg_quando(proximo)}.")
+                    st.rerun()
+                else:
+                    st.error("Não consegui salvar a programação. Tente de novo.")
+    if banco.remoto and not ativo_tel:
+        st.caption("Para ativar, salve seu número de WhatsApp no quadro lá em cima.")
+
+    if progs:
+        _pg_h("📋 Suas programações")
+        for p in progs:
+            on = p.get("ativo")
+            st.markdown(f"""<div class="pg-prog{'' if on else ' off'}"><div class="n">{'🟢' if on else '⏸️'} {html.escape(p['nome'])}</div>
+              <div class="s">{_pg_freq_texto(p)} · {html.escape(p.get('tom') or '')} · {p.get('restantes', 0)} mensagens prontas</div>
+              <div class="s">{'Próximo envio: <b>' + _pg_quando(p.get('proximo_envio')) + '</b>' if on and p.get('proximo_envio') else 'Pausada'}</div></div>""",
+                        unsafe_allow_html=True)
+            a, b, c, d = st.columns(4)
+            if a.button("⏸️ Pausar" if on else "▶️ Retomar", key=f"msg_pa_{aid}_{p['id']}", use_container_width=True):
+                dados_up = {"ativo": not on}
+                if not on:
+                    hh = _pg_time.fromisoformat(str(p["hora"])[:5])
+                    nx = _pg_calc_proximo(p["frequencia"], p.get("dias") or [], p.get("intervalo") or 1, hh)
+                    dados_up["proximo_envio"] = nx.isoformat() if nx else None
+                banco.atualizar_programa(p["id"], dados_up)
+                st.rerun()
+            if b.button("👀 Próximas", key=f"msg_ve_{aid}_{p['id']}", use_container_width=True):
+                st.session_state[f"msg_ver_{aid}"] = None if st.session_state.get(f"msg_ver_{aid}") == p["id"] else p["id"]
+                st.rerun()
+            if c.button("♻️ +14", key=f"msg_mais_{aid}_{p['id']}", use_container_width=True, help="Preparar mais 14 mensagens"):
+                with st.spinner("Preparando mais mensagens..."):
+                    ms, err = _pg_gerar_mensagens(agente, cfg, dados, p.get("tipos") or cfg["msg_tipos"][:1],
+                                                  p.get("tom") or _PG_TONS[0], 14, nome)
+                if ms and banco.acrescentar_mensagens(p["id"], ms, base_ordem=1000 + int(_pg_dt.now().timestamp()) % 100000):
+                    upd = {}
+                    if not on:
+                        hh = _pg_time.fromisoformat(str(p["hora"])[:5])
+                        nx = _pg_calc_proximo(p["frequencia"], p.get("dias") or [], p.get("intervalo") or 1, hh)
+                        upd = {"ativo": True, "proximo_envio": nx.isoformat() if nx else None}
+                    if upd:
+                        banco.atualizar_programa(p["id"], upd)
+                    st.toast("♻️ Mais 14 mensagens prontas!")
+                    st.rerun()
+                else:
+                    st.warning(err or "Não consegui preparar agora.")
+            if d.button("🗑️ Apagar", key=f"msg_ap_{aid}_{p['id']}", use_container_width=True):
+                banco.apagar_programa(p["id"])
+                st.rerun()
+            if st.session_state.get(f"msg_ver_{aid}") == p["id"]:
+                st.markdown(_pg_zap(banco.proximas_da_fila(p["id"], 3) or ["(sem mensagens prontas)"], str(p["hora"])[:5]),
+                            unsafe_allow_html=True)
+
+        env = banco.envios([p["id"] for p in progs])
+        if env:
+            with st.expander(f"📬 Últimas enviadas ({len(env)})"):
+                for e in env:
+                    sts = {"enviado": "✅", "erro": "⚠️", "pendente": "⏳"}.get(e.get("status"), "•")
+                    st.markdown(f"{sts} <span style='color:#94A3B8'>{_pg_quando(e.get('enviado_em'))}</span> — {html.escape(e.get('texto') or '')}",
+                                unsafe_allow_html=True)
+
+
+def _pg_moldura(agente):
+    """Desenha o agente do piloto com as abas Agente / Meu progresso / Mensagens."""
+    cfg = SA_PILOTO[agente["id"]]
+    banco = _PGBanco()
+    banco.garantir_usuario(st.session_state.get("sa_usuario", ""))
+    dados = _PGDados(banco.progresso(agente["id"]), banco.metas(agente["id"]))
+    progs = banco.programas(agente["id"])
+    _pg_css(cfg["cor"], cfg["clara"])
+    with st.container(key="sa_shell"):
+        _pg_cabecalho(agente, cfg, banco, dados, sum(1 for p in progs if p.get("ativo")))
+        t_ag, t_pg, t_msg = st.tabs([f"{agente['emoji']} {agente['nome']}", "📈 Meu progresso", "📲 Mensagens"])
+        # progresso e mensagens primeiro: se o agente parar a página (st.stop), estas abas já estão desenhadas
+        with t_pg:
+            with st.container(key="pg_area"):
+                _pg_aba_progresso(agente, cfg, banco, dados)
+        with t_msg:
+            with st.container(key="msg_area"):
+                _pg_aba_mensagens(agente, cfg, banco, dados, progs)
+        with t_ag:
+            _executar_agente(agente)
+
+
+
 if st.session_state.sa_etapa == "Login":
 
     c1, c2, c3 = st.columns([1, 2, 1])
@@ -22268,6 +23307,7 @@ elif st.session_state.sa_etapa == "Hub":
                     <span class="hub-emoji">{agente['emoji']}</span>
                     <div class="hub-nome">{agente['nome']}</div>
                     <div class="hub-cat">{agente['categoria']}</div>
+                    {'<div class="hub-novo">✨ Progresso + WhatsApp</div>' if agente['id'] in SA_PILOTO else ''}
                 </div>
                 """, unsafe_allow_html=True)
                 if st.button("▶ Abrir", key=f"sa_hub_{agente['id']}", use_container_width=True):
@@ -22318,6 +23358,8 @@ elif st.session_state.sa_etapa == "Agente":
             </div>
             """, unsafe_allow_html=True)
 
-        st.markdown("<hr class='divider'>", unsafe_allow_html=True)
-
-        _executar_agente(agente_ativo)
+        if agente_ativo["id"] in SA_PILOTO:
+            _pg_moldura(agente_ativo)
+        else:
+            st.markdown("<hr class='divider'>", unsafe_allow_html=True)
+            _executar_agente(agente_ativo)
