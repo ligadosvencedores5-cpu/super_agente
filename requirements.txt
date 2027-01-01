@@ -1,2 +1,9 @@
 streamlit
 groq
+requests
+pandas
+numpy
+pillow
+altair
+imageio-ffmpeg
+gTTS
