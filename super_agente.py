@@ -365,6 +365,9 @@ input, textarea, select,
 .stApp .st-key-sa_dica_fechar .stButton button * { color:#422006 !important; font-weight:800 !important; }
 .stApp .st-key-sa_dica_abrir .stButton button { background:#FEF9C3 !important; border:1px solid #FACC15 !important; border-radius:12px !important; }
 .stApp .st-key-sa_dica_abrir .stButton button * { color:#422006 !important; font-weight:700 !important; }
+[class*="st-key-rodape_"] { background:#FFFFFF; border:1px solid #E2E8F0; border-top:5px solid #6366F1; border-radius:18px; padding:14px 16px 10px;
+    margin-top:26px; box-shadow:0 6px 20px rgba(15,23,42,.06); }
+.stApp .rodape-tit { font-weight:800; font-size:1.15em; color:#1E1B4B !important; }
 .menu-card { border-radius:22px; padding:22px 20px 18px; min-height:190px; color:#fff; margin-bottom:8px;
     box-shadow:0 12px 28px rgba(15,23,42,.14); }
 .stApp .menu-card, .stApp .menu-card * { color:#FFFFFF !important; }
@@ -24114,7 +24117,7 @@ _PG_DONO = (
 )
 
 
-def _pg_base_conhecimento(agente, cfg):
+def _pg_base_conhecimento(agente, cfg, leve=False):
     sec = _pg_secoes(agente["codigo"])
     linhas = [f"AGENTE: {agente['nome']} ({agente['categoria']}). {cfg['frase']}",
               "ABAS DO AGENTE (aba principal com o nome do agente):"]
@@ -24127,7 +24130,9 @@ def _pg_base_conhecimento(agente, cfg):
     central = bool(_pg_cfg_banco()[0])
     linhas.append("ABA 📲 MENSAGENS — passo a passo:")
     linhas += [f"{i}. {a}: {b}" for i, (a, b) in enumerate(_PG_PASSOS_MSG if central else _PG_PASSOS_MSG_CLIENTE, 1)]
-    if not central:
+    if not central and leve:
+        linhas.append("O passo a passo completo do n8n e do WhatsApp (do zero) fica em 🎓 Tutoriais, no menu da página inicial.")
+    if not central and not leve:
         linhas.append("TUTORIAL DO ZERO (para quem nunca usou n8n):")
         linhas += [f"{t}\n{x}" for t, x in _PG_DO_ZERO]
         linhas.append("ONDE ACHAR CADA DADO DA CONEXÃO:")
@@ -24158,6 +24163,55 @@ def _pg_chat_responder(agente, cfg, hist):
         return r.choices[0].message.content or "Não consegui responder agora. Tente de novo."
     except Exception as e:
         return f"⚠️ Não consegui falar com a IA agora ({str(e)[:120]}). Tente de novo em instantes."
+
+
+def _pg_rodape_responder(agente, cfg, hist):
+    nome = (st.session_state.get("sa_usuario") or "").split(" ")[0]
+    sistema = (
+        f"Você é a IA de conversa do agente {agente['nome']} ({agente['categoria']}) no Super Agente IA. {cfg.get('frase', '')}\n"
+        "Converse de forma contínua e natural, lembrando do que já foi falado. Você é especialista no assunto deste agente: "
+        "responda dúvidas, dê ideias, explique, planeje e ajude no que a pessoa precisar sobre esse tema. Quando fizer sentido, "
+        "indique em qual aba do agente ela consegue fazer aquilo no app (use os nomes exatos). "
+        "Português do Brasil, simples, acolhedor e direto. Até 220 palavras, a menos que peçam mais. "
+        "Não invente botões ou funções do app. Nunca peça nem repita chaves, senhas ou tokens. "
+        "Em assuntos de saúde, dinheiro ou leis, dê orientação geral e recomende um profissional quando for caso sério. "
+        "Se a pessoa falar em se machucar ou em risco de vida, acolha e indique o CVV (188) ou o SAMU (192).\n"
+        f"PESSOA: {nome or 'sem nome'}.\n\nSOBRE O AGENTE E O APP:\n" + _pg_base_conhecimento(agente, cfg, leve=True))
+    msgs = [{"role": m["role"], "content": m["content"][:1500]} for m in hist[-12:]]
+    try:
+        from groq import Groq as _G
+        cli = _G(api_key=st.session_state.get("sa_api_key", ""))
+        r = cli.chat.completions.create(model="openai/gpt-oss-120b", temperature=0.5,
+                                        messages=[{"role": "system", "content": sistema}] + msgs)
+        return r.choices[0].message.content or "Não consegui responder agora. Tente de novo."
+    except Exception as e:
+        if "429" in str(e) or "rate" in str(e).lower():
+            return "⏳ A IA atingiu o limite do plano grátis por agora. Espere 1 minuto e mande de novo."
+        return f"⚠️ Não consegui falar com a IA agora ({str(e)[:120]}). Tente de novo em instantes."
+
+
+def _sa_chat_rodape(chave, titulo, saudacao, responder, placeholder="Escreva sua mensagem…"):
+    """Chat de IA contínuo no rodapé (a conversa fica guardada enquanto a pessoa usa o app)."""
+    with st.container(key=f"rodape_{chave}"):
+        st.markdown(f'<div class="rodape-tit">💬 {titulo}</div>', unsafe_allow_html=True)
+        st.caption("Converse à vontade, quantas vezes quiser: a IA lembra de tudo o que vocês já falaram enquanto você estiver aqui.")
+        hist = st.session_state.setdefault(f"sa_chat_{chave}", [])
+        with st.container(height=380, border=True):
+            if not hist:
+                with st.chat_message("assistant", avatar="🤖"):
+                    st.markdown(saudacao)
+            for m in hist:
+                with st.chat_message(m["role"], avatar="🙂" if m["role"] == "user" else "🤖"):
+                    st.markdown(m["content"])
+        pergunta = st.chat_input(placeholder, key=f"sa_chatin_{chave}")
+        if pergunta:
+            hist.append({"role": "user", "content": pergunta})
+            with st.spinner("A IA está respondendo…"):
+                hist.append({"role": "assistant", "content": responder(hist)})
+            st.rerun()
+        if hist and st.button("🗑️ Nova conversa", key=f"sa_chatlimpa_{chave}"):
+            st.session_state[f"sa_chat_{chave}"] = []
+            st.rerun()
 
 
 def _pg_tutorial_conteudo(agente, cfg, banco):
@@ -24223,6 +24277,11 @@ def _pg_moldura(agente):
             n_ativos = sum(1 for p in st.session_state.get(f"_pg_progs_{agente['id']}", []) if p.get("ativo"))
         _pg_cabecalho(agente, cfg, banco, dados, n_ativos)
         t_ag, t_pg, t_msg = st.tabs([f"{agente['emoji']} {agente['nome']}", "📈 Meu progresso", "📲 Mensagens"])
+        _nome1 = (st.session_state.get("sa_usuario") or "").split(" ")[0]
+        _sa_chat_rodape(agente["id"], f"Chat com IA · {agente['nome']}",
+                        f"Oi{', ' + _nome1 if _nome1 else ''}! 👋 Sou a IA do **{agente['nome']}**. Pode me perguntar qualquer coisa sobre "
+                        f"{agente['categoria'].lower().replace(' · ', ' e ')} ou sobre como usar este agente. Vamos conversar?",
+                        lambda h: _pg_rodape_responder(agente, cfg, h))
         # progresso e mensagens primeiro: se o agente parar a página (st.stop), estas abas já estão desenhadas
         with t_pg:
             with st.container(key="pg_area"):
@@ -25647,6 +25706,11 @@ def _au_pagina(agente):
             <span class="pg-chip">🧩 <b>{len(_AU_MODELOS)}</b> automações</span>
             {f'<span class="pg-chip">⚙️ <b>{n_inst}</b> instaladas</span>' if n_inst else ''}</div></div>""", unsafe_allow_html=True)
         t1, t2, t3 = st.tabs(["⚡ Automações", "🗂️ Minhas automações", "🔌 Conexão"])
+        _nome1 = (st.session_state.get("sa_usuario") or "").split(" ")[0]
+        _sa_chat_rodape("automacoes", "Chat com IA · Fábrica de Automações",
+                        f"Oi{', ' + _nome1 if _nome1 else ''}! 👋 Sou a IA da **Fábrica de Automações**. Pergunte como conectar seu n8n, "
+                        "qual automação usar no seu negócio ou o que fazer se algo der erro. Vamos conversar?",
+                        _au_chat_responder)
         with t1:
             with st.container(key="msg_area"):
                 _au_aba_catalogo()
